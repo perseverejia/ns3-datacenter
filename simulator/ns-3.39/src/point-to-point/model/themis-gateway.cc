@@ -96,6 +96,9 @@ bool ThemisGateway::IsDestination(const ThemisFlowKey& key) const {
 bool ThemisGateway::IsLoopPort(uint32_t port) const {
     return port == m_loopTx || port == m_loopRx;
 }
+uint64_t ThemisGateway::GetLoopQueueBytes() const {
+    return DynamicCast<QbbNetDevice>(m_node->GetDevice(m_loopTx))->GetQueue()->GetNBytesTotal();
+}
 bool ThemisGateway::IsWan(uint32_t port) const {
     auto dev = DynamicCast<QbbNetDevice>(m_node->GetDevice(port));
     return dev && dev->IsWanPort();
@@ -144,13 +147,14 @@ void ThemisGateway::SetupLoop() {
         dev->SetIgnoreReceivedPfc(true);
         dev->GetQueue()->SetAttribute("MaxBytes", DoubleValue(m_loopCapacity + 1));
     }
-    printf("[THEMIS_LOOP_CONFIG] node=%u tx=%u rx=%u reused=%u rate_bps=%llu delay_ns=%llu buffer_bytes=%llu dummy_bytes=%llu dummy_packet_bytes=%u ordinary_buffer_bytes=%llu\n",
+    printf("[THEMIS_LOOP_CONFIG] node=%u tx=%u rx=%u reused=%u rate_bps=%llu delay_ns=%llu buffer_bytes=%llu dummy_bytes=%llu dummy_packet_bytes=%u ordinary_buffer_bytes=%llu watermarks_bytes=%llu/%llu\n",
            m_node->GetId(), m_loopTx, m_loopRx, reused,
            (unsigned long long)tx->GetDataRate().GetBitRate(),
            (unsigned long long)channel->GetDelay().GetNanoSeconds(),
            (unsigned long long)m_loopCapacity,
            (unsigned long long)m_dummyTargetBytes, m_config.dummyPacketBytes,
-           (unsigned long long)m_node->m_mmu->bufferPool);
+           (unsigned long long)m_node->m_mmu->bufferPool,
+           (unsigned long long)m_loopHighWatermark, (unsigned long long)m_loopLowWatermark);
 }
 
 void ThemisGateway::StartDummy() {
@@ -212,6 +216,23 @@ void ThemisGateway::Recover(ThemisFlowKey key) {
     }
 }
 
+void ThemisGateway::UpdateLoopBypass() {
+    uint64_t bytes = GetLoopQueueBytes();
+    if (!m_loopBypass && bytes >= m_loopHighWatermark) {
+        m_loopBypass = true; ++m_bypassCount;
+        printf("[THEMIS_BYPASS] %llu node=%u state=on loop_queue=%llu high=%llu low=%llu\n",
+               (unsigned long long)Simulator::Now().GetNanoSeconds(), m_node->GetId(),
+               (unsigned long long)bytes, (unsigned long long)m_loopHighWatermark,
+               (unsigned long long)m_loopLowWatermark);
+    } else if (m_loopBypass && bytes < m_loopLowWatermark) {
+        m_loopBypass = false;
+        printf("[THEMIS_BYPASS] %llu node=%u state=off loop_queue=%llu high=%llu low=%llu\n",
+               (unsigned long long)Simulator::Now().GetNanoSeconds(), m_node->GetId(),
+               (unsigned long long)bytes, (unsigned long long)m_loopHighWatermark,
+               (unsigned long long)m_loopLowWatermark);
+    }
+}
+
 bool ThemisGateway::PacketIn(uint32_t ingress, Ptr<Packet> p, CustomHeader& ch) {
     if (IsLoopPort(ingress)) {
         ThemisLoopTag tag;
@@ -230,6 +251,11 @@ bool ThemisGateway::PacketIn(uint32_t ingress, Ptr<Packet> p, CustomHeader& ch) 
     auto it = m_states.find(key);
     if (it == m_states.end() || it->second.status == NORMAL) return false;
     State& state = it->second;
+    // Loop FIFO hysteresis: past the high watermark, forward new arrivals
+    // directly instead of recirculating them; resume admission only after the
+    // FIFO drains below the low watermark (state held inside the band).
+    UpdateLoopBypass();
+    if (m_loopBypass) return false;
     if (!m_dataBytes) StartDummy();
     if (GetLoopBytes() + p->GetSize() > m_loopCapacity) {
         ++m_dropCount;
@@ -257,6 +283,7 @@ bool ThemisGateway::HandleLoop(Ptr<Packet> p, CustomHeader& ch, ThemisLoopTag ta
                     "THEMIS lost recirculating flow state");
     State& state = it->second;
     ++m_passCount;
+    if (m_loopBypass && tag.remaining) tag.remaining = 0; // Drain early on bypass.
     if (tag.remaining) --tag.remaining;
     // Appendix D: recovery packets still traverse the loop once. Never release
     // a later buffered packet ahead of an earlier one. Tracking buffered
@@ -285,10 +312,9 @@ void ThemisGateway::NotifyDequeue(uint32_t outPort, Ptr<Packet> p) {
     if (!IsSource(key)) return;
     // Match the project's receiver policy: one notification per marked packet.
     SendCnp(ch); ++m_pnpCount; Trace("pnp_cnp", key, ch.udp.seq);
-    PppHeader ppp; Ipv4Header ip;
-    p->RemoveHeader(ppp); p->RemoveHeader(ip);
-    ip.SetEcn(Ipv4Header::ECN_NotECT);
-    p->AddHeader(ip); p->AddHeader(ppp);
+    // Keep the CE mark on the data packet: the host echoes it as FLAG_CNP on the
+    // ACK (rdma-hw), and the receiving DCI needs that flag to enter TRP and
+    // start recirculation. Stripping it here dead-locks TRP at zero.
 }
 
 void ThemisGateway::SendCnp(const CustomHeader& data) {
@@ -328,11 +354,12 @@ void ThemisGateway::Trace(const char* event, const ThemisFlowKey& key, uint32_t 
 }
 
 void ThemisGateway::Report() const {
-    printf("[THEMIS_SUMMARY] node=%u pnp_cnp=%llu trp_cnp=%llu loop_enter=%llu loop_exit=%llu loop_pass=%llu loop_drop=%llu recoveries=%llu peak_bytes=%llu data_bytes=%llu dummy_bytes=%llu flows=%zu\n",
+    printf("[THEMIS_SUMMARY] node=%u pnp_cnp=%llu trp_cnp=%llu loop_enter=%llu loop_exit=%llu loop_pass=%llu loop_drop=%llu recoveries=%llu bypass=%llu peak_bytes=%llu data_bytes=%llu dummy_bytes=%llu flows=%zu\n",
            m_node->GetId(), (unsigned long long)m_pnpCount, (unsigned long long)m_trpCount,
            (unsigned long long)m_enterCount, (unsigned long long)m_exitCount,
            (unsigned long long)m_passCount, (unsigned long long)m_dropCount,
-           (unsigned long long)m_recoveryCount, (unsigned long long)m_peakBytes,
+           (unsigned long long)m_recoveryCount, (unsigned long long)m_bypassCount,
+           (unsigned long long)m_peakBytes,
            (unsigned long long)m_dataBytes, (unsigned long long)m_dummyBytes, m_states.size());
 }
 

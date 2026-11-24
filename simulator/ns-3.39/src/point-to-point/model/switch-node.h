@@ -55,6 +55,10 @@ protected:
 	bool m_ecnEnabled;
 	uint32_t m_ccMode;
 	uint64_t m_maxRtt;
+	// Universal drop accounting: mmu admission failures (buffer full). Printed
+	// once per switch at teardown as [DROP_STATS]; the analysis script aggregates
+	// these lines into the per-run Drop Statistics section.
+	uint64_t m_dropPacketCount = 0, m_dropByteCount = 0;
 
 	uint32_t m_ackHighPrio; // set high priority for ACK/NACK
 

@@ -67,6 +67,10 @@ class ThemisGateway : public Object {
     bool PacketIn(uint32_t ingress, Ptr<Packet> p, CustomHeader& ch);
     void NotifyDequeue(uint32_t outPort, Ptr<Packet> p);
     bool IsLoopPort(uint32_t port) const;
+        uint64_t GetLoopQueueBytes() const;
+        // Admission-to-release occupancy includes packets on the internal link.
+        uint64_t GetLoopDataBytes() const { return m_dataBytes; }
+        uint64_t GetLoopDummyBytes() const { return m_dummyBytes; }
 
   private:
     void DoDispose() override;
@@ -94,6 +98,14 @@ class ThemisGateway : public Object {
     uint64_t m_peakBytes = 0, m_pnpCount = 0, m_trpCount = 0;
     uint64_t m_enterCount = 0, m_exitCount = 0, m_passCount = 0;
     uint64_t m_dropCount = 0, m_recoveryCount = 0;
+    // Loop FIFO hysteresis admission: stop recirculating new arrivals once the
+    // FIFO passes the high watermark (forward them directly instead), and
+    // resume recirculation only after it drains below the low watermark. The
+    // band in between keeps the previous decision to avoid flip-flopping.
+    uint64_t m_loopHighWatermark = 2500ull * 1024;
+    uint64_t m_loopLowWatermark = 2000ull * 1024; // Final: 2000KB resume / 2500KB stop
+    bool m_loopBypass = false;
+    uint64_t m_bypassCount = 0;
 
     bool IsSource(const ThemisFlowKey& key) const;
     uint64_t GetLoopBytes() const { return m_dataBytes + m_dummyBytes; }
@@ -103,6 +115,7 @@ class ThemisGateway : public Object {
     void StartDummy();
     void SendLoop(Ptr<Packet> p, CustomHeader& ch);
     bool HandleLoop(Ptr<Packet> p, CustomHeader& ch, ThemisLoopTag tag);
+    void UpdateLoopBypass();
     void ReceiveCnp(const ThemisFlowKey& key);
     void Recover(ThemisFlowKey key);
     void SendCnp(const CustomHeader& ch);

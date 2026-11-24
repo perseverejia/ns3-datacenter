@@ -12,7 +12,7 @@ ENABLE_TRACE 1
 NIC_DELAY 15000
 
 # ===== 拓扑和流量文件 =====
-# 修改这里即可切换拓扑和查询流文件（无需改代码）
+
 TOPOLOGY_FILE examples/CrossDC-Algos/config/topology/topology-multiDC.txt
 QUERY_FLOW_FILE examples/CrossDC-Algos/config/query-flow/query-flow-multiDC.txt
 TRACE_FILE mix/trace.txt
@@ -25,8 +25,8 @@ QUERY_FCT_OUTPUT_TEMPLATE examples/CrossDC-Algos/results/fct/query-flow-{suffix}
 
 # ===== Workload 参数 =====
 CDF_FILE_NAME examples/CrossDC-Algos/config/workload/Alistorage.txt
-LOAD 0
-LOAD_DC1 0
+LOAD 0.3
+LOAD_DC1 0.3
 START_TIME 0
 FLOW_LAUNCH_END_TIME 0.1
 QUERY_REQUEST_RATE 0
@@ -60,7 +60,10 @@ MIN_RATE 100Mb/s
 # [Bifrost] ccMode=12 - Bifrost 周期性 PFC 机制
 # 仅在 DCI 交换机上启用，其他交换机回退到 DCQCN
 # ================================================================================
-BIFROST_DEPLOY_SWITCH 13
+# Bifrost 部署交换机（周期 PFC 从该 DCI 交换机发出）：
+#   small-multiDC：21（DC_A 侧 WAN 出口；关注 DC_C 方向时可改 23）
+#   big-2DC：276（发送侧 DCI）
+BIFROST_DEPLOY_SWITCH 21
 BIFROST_PFC_PERIOD 100
 
 # ================================================================================
@@ -79,7 +82,9 @@ BIFROST_PFC_PERIOD 100
 # 基于 DCQCN 端侧调速，在 DCI 交换机启用 gateway
 # ================================================================================
 GATEWAY_TYPE 0
-# 发送侧 DCI 网关（multiDC 中继拓扑：长链路 21↔22、22↔23 的发送端 SW21/SW23）
+# DCI 网关部署（值格式：节点个数 + 节点 ID 列表；发送侧 = WAN 出口，接收侧 = WAN 入口）
+#   small-multiDC：发送侧 2 台（SW21、SW23），接收侧 1 台（SW22）—— 即现行值
+#   big-2DC：发送侧 1 台（SW276），接收侧 1 台（SW553）
 GATEWAY_SRC 2 21 23
 GATEWAY_DST 1 22
 MAX_ATC_VOQ_COUNT 128
@@ -95,10 +100,6 @@ ATC_VOQ_INFLIGHT_RTT_US 3000
 
 # ================================================================================
 # [DCI-Ext] ccMode=16 v3 - 表驱动跨域拥塞控制（收发双方各建表，无门控）
-# 发送方 DCI（节点 14）：表A DIP速度表 + 流观察期(20MB→学费CNP→1ms静默→查表)
-#                          + ECN 快速反馈（清位+立即CNP）+ 0xFA 消费/查表连发
-# 接收方 DCI（节点 15）：表一/表二聚合 + ACK速率统计 + 周期T 0xFA 反馈
-# 注意：本配置解析器逐 token 读取，注释中不要出现裸的配置键名
 # ================================================================================
 # CNP 连发间隔（对应 1us alpha 更新窗口）
 DCIEXT_BURST_INTERVAL_US 4
@@ -107,23 +108,26 @@ DCIEXT_T_US 400
 DCIEXT_SND_TICK_US 400
 # 期望跨域流排队时延 Dt（us）：RTT_t = RTT_base + Dt
 DCIEXT_DT_US 10
-# RTT 目标区间容差 sigma（us）：[RTT_t-sigma, RTT_t+sigma] 内直接用 ACK 速率
+# RTT 目标区间容差 sigma（us）
 DCIEXT_SIGMA_US 6
-# DIP 带宽 B（Gbps）：可用带宽上界（clamp）与下界 B/64
 DCIEXT_DIP_BW_G 40
-# 新流观察期（MB，线速传输）：期满发学费 CNP 后静默 1ms 让 alpha 衰减
-DCIEXT_OBSERVE_MB 20
+# 新流观察期（MB，线速传输）：期满发学费 CNP 后静默让 alpha 衰减
+DCIEXT_OBSERVE_MB 10
 DCIEXT_SILENT_US 400
 # 流老化时长 = N 个周期 T（无数据/ACK 即移出表一/表二计数）
 DCIEXT_AGING_PERIODS 4
-# 发送方 DCI 交换机列表（multiDC 中继拓扑：SW21、SW23 = 两条长链路发送端，表A+观察期+ECN反馈+0xFA消费）
+# 发送方 DCI 交换机列表（值格式：节点个数 + 节点 ID；发送侧 = WAN 出口）
+#   small-multiDC：2 台 —— SW21（DC_A 方向 WAN 出口）、SW23（DC_C 方向 WAN 出口）
+#   big-2DC：1 台 —— SW276
 DCIEXT_SENDER_TAX_NODES 2 21 23
 
 # ================================================================================
 # [ePFC] ccMode=17 - extended PFC：PFC 的流级扩展（所有交换机打标 + 边缘执行）
 # 打标：入口超 PFC 动态门限×百分比 且 出口超阈值；或接收方 DCI 出口超阈值
 # 边缘：CCF 出端口对端是 host 或接收方 DCI；超额判据用内部 RTT
-# 接收方 DCI 列表：个数 + 节点 ID（motivation 拓扑为 SW15）
+# 接收方 DCI 列表（值格式：节点个数 + 节点 ID）
+#   small-multiDC：1 台 —— SW22（与接收侧网关一致）
+#   big-2DC：1 台 —— SW553
 # ================================================================================
 EPFC_INGRESS_MUL_PCT 50
 EPFC_EGRESS_THRESH_KB 256
@@ -131,8 +135,8 @@ EPFC_DCI_TH_KB 256
 EPFC_RTT_INTERNAL_US 30
 EPFC_AGING_RTTS 2
 EPFC_UPDATE_T_US 1000
-EPFC_RX_DCI_NODES 1 15
-# 固定 rv 测试（Gbps，0=正常采样驱动）：>0 时 SW15 表 rv 钉死该值，
+EPFC_RX_DCI_NODES 1 22
+# 固定 rv 测试（Gbps，0=正常采样驱动）：>0 时接收方 DCI 表 rv 钉死该值，
 # 窗内 MIN 棘轮旁路，CCF 双向改写为该值——隔离 rv 塌缩变量，单检门控执行层
 EPFC_FIXED_RV_G 20
 
@@ -147,7 +151,7 @@ GRC_WAN_EPOCH_US 1000
 GRC_RTT_EWMA_US 1000
 GRC_RTT_ENTRY_TIMEOUT_US 30000
 GRC_RTT_RTO_FILTER_US 35000
-GRC_INV_DELTA 6291456
+GRC_INV_DELTA 251658240
 GRC_BETA 0.3
 GRC_GUARANTEED_RATE_FACTOR 0.25
 GRC_W_MAX 4
@@ -215,8 +219,8 @@ QLEN_MON_FILE mix/qlen-workload.txt
 ENABLE_QLEN_MON 1
 QLEN_MON_START 0
 QLEN_MON_END 2000000000
-# 指定监控队列长度的交换机 ID 列表（空格分隔）
-# 如果不指定或为空，则监控所有交换机
+# 指定监控队列长度的交换机 ID 列表（空格分隔；不指定或为空则监控所有交换机）
 # testbed 拓扑: 4 5 6 7
-# topology.txt: 根据实际需要指定
-QLEN_MON_SWITCHES 14 19 22 
+#   small-multiDC：全部 12 台交换机 SW12-SW23（瓶颈一般在 SW14/SW19/SW22 的 WAN 入口侧）
+#   big-2DC：42 台 —— DC0 ToR 256-263 + Spine 264-276、DC1 ToR 533-540 + Spine 541-553
+QLEN_MON_SWITCHES 12 13 14 15 16 17 18 19 20 21 22 23 

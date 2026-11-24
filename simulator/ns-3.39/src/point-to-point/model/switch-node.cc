@@ -170,6 +170,11 @@ void SwitchNode::DoDispose() {
 		m_themis->Dispose();
 		m_themis = nullptr;
 	}
+	// Final universal drop accounting (mmu admission failures), printed once per
+	// switch at teardown. The analysis script aggregates these [DROP_STATS] lines.
+	printf("[DROP_STATS] node=%u drop_packets=%llu drop_bytes=%llu\n",
+	       GetId(), (unsigned long long)m_dropPacketCount,
+	       (unsigned long long)m_dropByteCount);
 	Node::DoDispose();
 }
 
@@ -305,6 +310,8 @@ void SwitchNode::SendToDev(Ptr<Packet>p, CustomHeader &ch) {
 				m_mmu->UpdateIngressAdmission(inDev, qIndex, p->GetSize(), found, unsched);
 				m_mmu->UpdateEgressAdmission(idx, qIndex, p->GetSize(), found);
 			} else {
+				++m_dropPacketCount;
+				m_dropByteCount += p->GetSize();
 				if (m_ccMode == 18 && GrcLog::events && ch.l3Prot == 0x11)
                     GrcLog::Event("drop", GetId(), ch.sip, ch.dip, ch.udp.sport,
                                   ch.udp.dport, ch.udp.pg, p->GetUid(), ch.udp.seq, "mmu");
@@ -401,15 +408,10 @@ bool SwitchNode::SwitchReceiveFromDevice(Ptr<NetDevice> device, Ptr<Packet> pack
 void SwitchNode::SwitchNotifyDequeue(uint32_t ifIndex, uint32_t qIndex, Ptr<Packet> p) {
 	// Internal loop FIFO admission is paired with ThemisGateway's finite byte
 	// accounting, not the normal MMU. Do not mark dummy/loop traffic with ECN.
-	if (m_themis && m_themis->IsLoopPort(ifIndex)) return;
-	InterfaceTag t;
-	p->PeekPacketTag(t);
-
-	// DCI-Ext (ccMode=16): 出队统计/门控检查（仅数据包，开销极小）
-	if (m_dciExtEnabled && qIndex != 0) {
-		m_dciExt.NotifyDequeue(ifIndex, qIndex, p);
-	}
-
+	bool isLoopPort = (m_themis && m_themis->IsLoopPort(ifIndex));
+	// Queue-length monitoring still covers the loop port: recirculating data
+	// occupies the DCI's internal FIFO, so "data inside the DCI" must show up
+	// in bottleneck statistics. Only ECN/mmu/PNP handling stays skipped below.
 	// DCQCN队列长度监控：输出指定交换机的出口队列长度
 	// 通过配置文件 QLEN_MON_SWITCHES 指定监控的交换机 ID 列表
 	// 如果列表为空，则监控所有交换机
@@ -427,6 +429,14 @@ void SwitchNode::SwitchNotifyDequeue(uint32_t ifIndex, uint32_t qIndex, Ptr<Pack
 					(unsigned long)m_mmu->egress_bytes[ifIndex][qIndex]);
 			}
 		}
+	}
+	if (isLoopPort) return;
+	InterfaceTag t;
+	p->PeekPacketTag(t);
+
+	// DCI-Ext (ccMode=16): 出队统计/门控检查（仅数据包，开销极小）
+	if (m_dciExtEnabled && qIndex != 0) {
+		m_dciExt.NotifyDequeue(ifIndex, qIndex, p);
 	}
 
 	MyPriorityTag priotag;
@@ -482,6 +492,8 @@ void SwitchNode::SwitchNotifyDequeue(uint32_t ifIndex, uint32_t qIndex, Ptr<Pack
 		if (buf[PppHeader::GetStaticSize() + 9] == 0x11) { // udp packet
 			IntHeader *ih = (IntHeader*)&buf[PppHeader::GetStaticSize() + 20 + 8 + 6]; // ppp, ip, udp, SeqTs, INT
 			Ptr<QbbNetDevice> dev = DynamicCast<QbbNetDevice>(m_devices[ifIndex]);
+			if (m_atcGateway.m_gatewayStatus == 1)
+				m_atcGateway.RecordDataDequeue(dev, p);
 			if (m_ccMode == 3) { // HPCC or PowerTCP-INT
 				if (!PowerEnabled)
 					ih->PushHop(Simulator::Now().GetTimeStep(), m_txBytes[ifIndex], dev->GetQueue()->GetNBytesTotal(), dev->GetDataRate().GetBitRate());
@@ -1152,7 +1164,31 @@ void SwitchNode::InitializeAtcGateway(uint32_t gatewayType) {
     }
     
     m_gatewayType = gatewayType;
-    
+
+    // The topology marks WAN devices before gateway initialization. Obtain the
+    // physical parameters here instead of leaving the ATC fields at zero or
+    // copying whichever WAN link the driver happened to read last.
+    uint32_t wanPorts = 0;
+    uint32_t firstWanPort = 0;
+    for (uint32_t port = 1; port < GetNDevices(); ++port) {
+        Ptr<QbbNetDevice> device = DynamicCast<QbbNetDevice>(GetDevice(port));
+        if (!device || !device->IsWanPort())
+            continue;
+        Ptr<QbbChannel> channel = DynamicCast<QbbChannel>(device->GetChannel());
+        NS_ABORT_MSG_IF(!channel, "ATC WAN device requires a QbbChannel");
+        if (wanPorts++ == 0) {
+            firstWanPort = port;
+            m_atcConfig.long_haul_bandwidth = device->GetDataRate().GetBitRate();
+            m_atcConfig.long_haul_delay = channel->GetDelay();
+        }
+    }
+    NS_ABORT_MSG_IF(wanPorts == 0 || m_atcConfig.long_haul_bandwidth == 0,
+                    "ATC gateway requires a topology-marked WAN link");
+    std::cout << "[ATC] Switch " << GetId() << " WAN parameters from port "
+              << firstWanPort << ": bandwidth=" << m_atcConfig.long_haul_bandwidth
+              << "bps delay=" << m_atcConfig.long_haul_delay.GetNanoSeconds()
+              << "ns WAN ports=" << wanPorts << std::endl;
+
     // 配置 ATC 参数
     m_atcGateway.ConfigureAtcParams(
         m_atcConfig.voq_max_size,
@@ -1173,6 +1209,16 @@ void SwitchNode::InitializeAtcGateway(uint32_t gatewayType) {
         m_atcConfig.long_haul_bandwidth,
         m_atcConfig.long_haul_delay
     );
+    if (gatewayType == 1 && wanPorts > 1) {
+        for (uint32_t port = 1; port < GetNDevices(); ++port) {
+            auto device = DynamicCast<QbbNetDevice>(GetDevice(port));
+            if (device && device->IsWanPort()) {
+                auto channel = DynamicCast<QbbChannel>(device->GetChannel());
+                m_atcGateway.ConfigureSourceWanPort(port, device->GetDataRate().GetBitRate(),
+                                                    channel->GetDelay());
+            }
+        }
+    }
     
     std::string gatewayTypeStr;
     if (gatewayType == 1) gatewayTypeStr = "source";

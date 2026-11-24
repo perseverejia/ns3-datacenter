@@ -104,6 +104,8 @@ PFC_DIR = os.path.join(RESULTS_DIR, "pfc")
 TXRATE_DIR = os.path.join(RESULTS_DIR, "txrate")
 PLOTS_DIR = os.path.join(RESULTS_DIR, "plots")
 ANALYSIS_DIR = os.path.join(RESULTS_DIR, "analysis")
+# --light 精简模式（大仿真）的 analysis 输出目录
+BIG_ANALYSIS_DIR = os.path.join(RESULTS_DIR, "big-simulator")
 ATC_ALGO_MODE = 15
 ATC_BASE_CC_MODE = 1
 
@@ -444,13 +446,14 @@ def render_template(template, suffix, args, load):
 
 def run_and_plot(args):
     """Run workload simulation and generate plots."""
-    sim_cc_mode = ATC_BASE_CC_MODE if args.ccMode == ATC_ALGO_MODE else args.ccMode
-    gateway_type = 2 if args.ccMode == ATC_ALGO_MODE else 0
+    # ATC（ccMode=15）直接以 algorithm=15 传给二进制：workload.cc 的网关初始化
+    # 条件是 cc_mode==15（旧路径 1+gatewayType=2 不会触发 InitializeAtcGateway，
+    # 导致 ATC 实际退化为纯 DCQCN）。端侧 host 由 UsesDcqcn()（含 15）复用 DCQCN。
+    sim_cc_mode = args.ccMode
+    gateway_type = 0
 
     print(f"\n{'='*80}")
     print(f"Simulation: {args.algo_name} (ccMode={args.ccMode})")
-    if args.ccMode == ATC_ALGO_MODE:
-        print(f"ATC mode: simulator ccMode={sim_cc_mode} (DCQCN), gatewayType={gateway_type}")
     print(f"{'='*80}\n")
 
     os.makedirs(DUMP_DIR, exist_ok=True)
@@ -543,15 +546,22 @@ def run_and_plot(args):
         print(f"Simulation complete ({log_size/1024:.1f}KB)\n")
 
         print("Parsing log...")
-        with open(log_file, "r", encoding="utf-8", errors="replace") as f:
-            lines = f.readlines()
+        # 流式逐行读取：大日志可达数百 MB，readlines() 整体载入内存会放大 3~10 倍占用，
+        # 曾导致 8GB 虚拟机在分析阶段内存耗尽卡死。每处消费重新打开文件单遍迭代。
+        def iter_log_lines():
+            with open(log_file, "r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    yield line
 
         all_queue_data = {}
         flow_tp = {}
         workload_lines = []
         totals = {"flow": None, "query": None, "background": None}
+        # 丢包统计：switch-node DoDispose 打印的 [DROP_STATS]（mmu 准入失败，即 buffer 满）
+        drop_node_packets = {}
+        drop_node_bytes = {}
 
-        for line in lines:
+        for line in iter_log_lines():
             line = line.strip()
             if "[WORKLOAD]" in line or "[WORKLOAD LEAF]" in line:
                 workload_lines.append(line)
@@ -566,7 +576,14 @@ def run_and_plot(args):
             if m:
                 totals["background"] = int(m.group(1))
 
-            if "[DCQCN_QLEN]" in line and sim_cc_mode in (1, 3, 7, 16, 17, 18, 19):
+            if "[DROP_STATS]" in line:
+                m = re.search(r"node=(\d+) drop_packets=(\d+) drop_bytes=(\d+)", line)
+                if m and int(m.group(2)) > 0:  # 只记录有丢包的节点
+                    node_id = int(m.group(1))
+                    drop_node_packets[node_id] = drop_node_packets.get(node_id, 0) + int(m.group(2))
+                    drop_node_bytes[node_id] = drop_node_bytes.get(node_id, 0) + int(m.group(3))
+
+            if "[DCQCN_QLEN]" in line and sim_cc_mode in (1, 3, 7, 15, 16, 17, 18, 19):
                 # ccMode=16 (DCI-Ext) / ccMode=17 (ePFC) / ccMode=18 (GRC) 队列监控走同一 [DCQCN_QLEN] 输出（switch-node.cc 按交换机监控打印，与 cc_mode 无关）
                 # 防御：stdio 缓冲竞态可能把 [TX RATE]/[DCIEXT_CNP] 等行与本行拼接，
                 # 拼接行 parts[2] 是 'Host'/'node=..' 等非数字字段，跳过即可
@@ -594,7 +611,7 @@ def run_and_plot(args):
             m = re.search(
                 r"\[FLOW TP\] Src (\d+) Dst (\d+) pg (\d+) sport (\d+) dport (\d+) "
                 r"throughput ([\d.e+\-]+) time ([\d.e+\-]+)", line)
-            if m:
+            if m and not args.light:  # --light: 不收集每条流速率，只保留队列/FCT/PFC
                 src = int(m.group(1))
                 dst = int(m.group(2))
                 sport = int(m.group(4))
@@ -632,79 +649,87 @@ def run_and_plot(args):
         else:
             print(f"Parse complete: {len(all_queue_data)} switch-port pairs, query receiver-side flows {len(active_flows)}")
 
-        print("Generating plots...")
-        plt.rcParams["font.family"] = "DejaVu Sans"
-        plt.rcParams["axes.unicode_minus"] = False
-        colors = ["red", "blue", "green", "orange", "purple", "cyan", "lime", "brown", "pink", "gray",
-                  "magenta", "olive", "teal", "navy", "maroon", "coral", "gold", "indigo"]
-
-        fig, axes = plt.subplots(2, 1, figsize=(18, 12), sharex=True)
-        fig.suptitle(f"{args.algo_name} (ccMode={args.ccMode}) - Workload Traffic Analysis, load={load}",
-                     fontsize=18, fontweight="bold")
-
-        ax2 = axes[0]
-        print(f"Plotting receiver throughput for {len(active_flows)} query flows...")
-        for idx, key in enumerate(active_flows):
-            times = flow_tp[key]["times"]
-            rates = flow_tp[key]["rates"]
-            n = min(len(times), len(rates))
-            if n == 0:
-                continue
-            ax2.plot(times[:n], rates[:n],
-                     color=colors[idx % len(colors)], lw=2,
-                     label=f"Query {key[0]}->{key[1]} (dp={key[3]})", alpha=0.85)
-        ax2.set_ylabel("Receive Throughput (Gbps)", fontsize=14, fontweight="bold")
-        ax2.set_title(f"RX Throughput - query flows ({len(active_flows)} flows)", fontsize=15, fontweight="bold")
-        ax2.legend(loc="upper right", fontsize=10, ncol=3, framealpha=0.9)
-        ax2.grid(True, alpha=0.3, linestyle="--")
-        ax2.set_ylim(0, 110)
-        ax2.tick_params(labelsize=11)
-
-        ax3 = axes[1]
-        if top_congestion:
-            plot_colors = ["purple", "red", "orange", "green", "blue"]
-            for i, cp in enumerate(top_congestion):
-                color = plot_colors[i % len(plot_colors)]
-                label = f"SW{cp['switch']} Port{cp['port']} (avg={cp['avg_q_kb']:.0f}KB)"
-                ax3.fill_between(cp["times"], 0, cp["queues"], alpha=0.20, color=color)
-                ax3.plot(cp["times"], cp["queues"], color=color, lw=1.5, label=label, alpha=0.85)
-            ax3.axhline(y=500, color="blue", ls="--", lw=2, alpha=0.5, label="qRef = 500KB (old)")
-            ax3.axhline(y=300, color="red", ls=":", lw=1.5, alpha=0.5, label="qRef = 300KB (current)")
-        ax3.set_ylabel("Queue Length (KB)", fontsize=14, fontweight="bold")
-        ax3.set_xlabel("Time (ms)", fontsize=14, fontweight="bold")
-        ax3.set_title(f"Top {len(top_congestion)} Congestion Points Queue Length (auto-detected)", fontsize=15, fontweight="bold")
-        ax3.legend(loc="upper right", fontsize=10, framealpha=0.9)
-        ax3.grid(True, alpha=0.3, linestyle="--")
-        max_q = max([cp["max_q_kb"] for cp in top_congestion], default=1000)
-        ax3.set_ylim(-50, max_q * 1.15)
-        ax3.tick_params(labelsize=11)
-
-        plt.tight_layout()
-        output_file = os.path.join(PLOTS_DIR, f"workload_{args.algo_name.lower()}_cc{args.ccMode}_load{load_tag(load)}.png")
-        plt.savefig(output_file, dpi=150, bbox_inches="tight")
-        plt.close(fig)
-        print(f"Plot saved: {output_file}\n")
-
-        ip_to_node = parse_ip_to_node_map(lines)
-        tx_rates = parse_tx_rate(lines, ip_to_node, query_flow_keys)
-        cnp_events = parse_cnp_events(lines, ip_to_node, query_flow_keys)
-        # PFC 事件解析与受影响流映射（基于拓扑端口映射 + 最短路径）
-        pfc_events = parse_pfc_events(pfc_out)
-        topo_for_map = args.topology or read_config_value(content, "TOPOLOGY_FILE", "")
-        port_map, topo_adj = parse_topology_adjacency(topo_for_map)
-        pfc_by_flow = map_pfc_events_to_flows(pfc_events, port_map, topo_adj, sorted(tx_rates))
-        os.makedirs(TXRATE_DIR, exist_ok=True)
-        tx_rate_output_file = os.path.join(
-            TXRATE_DIR,
-            f"workload_txrate_{args.algo_name.lower()}_cc{args.ccMode}_load{load_tag(load)}.png",
-        )
-        if tx_rates:
-            plot_tx_rate(tx_rates, cnp_events, pfc_by_flow, tx_rate_output_file, args.algo_name, args.ccMode, load)
+        if args.light:
+            # big-simulator 精简模式：不画 workload/rxRate 图、不收集逐流 TX 速率，
+            # 仅保留 FCT / 瓶颈队列 / PFC 统计；analysis 输出到 results/big-simulator/
+            topo_for_map = args.topology or read_config_value(content, "TOPOLOGY_FILE", "")
+            port_map, topo_adj = parse_topology_adjacency(topo_for_map)
+            print("Light mode: plots and per-flow TX-rate collection skipped.")
         else:
-            print("Warning: no query-flow TX RATE data was parsed; skipping TX RATE plot. "
-                  "Check that periodic TX-rate sampling and routing-table audit logs are enabled.")
+            print("Generating plots...")
+            plt.rcParams["font.family"] = "DejaVu Sans"
+            plt.rcParams["axes.unicode_minus"] = False
+            colors = ["red", "blue", "green", "orange", "purple", "cyan", "lime", "brown", "pink", "gray",
+                      "magenta", "olive", "teal", "navy", "maroon", "coral", "gold", "indigo"]
+
+            fig, axes = plt.subplots(2, 1, figsize=(18, 12), sharex=True)
+            fig.suptitle(f"{args.algo_name} (ccMode={args.ccMode}) - Workload Traffic Analysis, load={load}",
+                         fontsize=18, fontweight="bold")
+
+            ax2 = axes[0]
+            print(f"Plotting receiver throughput for {len(active_flows)} query flows...")
+            for idx, key in enumerate(active_flows):
+                times = flow_tp[key]["times"]
+                rates = flow_tp[key]["rates"]
+                n = min(len(times), len(rates))
+                if n == 0:
+                    continue
+                ax2.plot(times[:n], rates[:n],
+                         color=colors[idx % len(colors)], lw=2,
+                         label=f"Query {key[0]}->{key[1]} (dp={key[3]})", alpha=0.85)
+            ax2.set_ylabel("Receive Throughput (Gbps)", fontsize=14, fontweight="bold")
+            ax2.set_title(f"RX Throughput - query flows ({len(active_flows)} flows)", fontsize=15, fontweight="bold")
+            ax2.legend(loc="upper right", fontsize=10, ncol=3, framealpha=0.9)
+            ax2.grid(True, alpha=0.3, linestyle="--")
+            ax2.set_ylim(0, 110)
+            ax2.tick_params(labelsize=11)
+
+            ax3 = axes[1]
+            if top_congestion:
+                plot_colors = ["purple", "red", "orange", "green", "blue"]
+                for i, cp in enumerate(top_congestion):
+                    color = plot_colors[i % len(plot_colors)]
+                    label = f"SW{cp['switch']} Port{cp['port']} (avg={cp['avg_q_kb']:.0f}KB)"
+                    ax3.fill_between(cp["times"], 0, cp["queues"], alpha=0.20, color=color)
+                    ax3.plot(cp["times"], cp["queues"], color=color, lw=1.5, label=label, alpha=0.85)
+                ax3.axhline(y=500, color="blue", ls="--", lw=2, alpha=0.5, label="qRef = 500KB (old)")
+                ax3.axhline(y=300, color="red", ls=":", lw=1.5, alpha=0.5, label="qRef = 300KB (current)")
+            ax3.set_ylabel("Queue Length (KB)", fontsize=14, fontweight="bold")
+            ax3.set_xlabel("Time (ms)", fontsize=14, fontweight="bold")
+            ax3.set_title(f"Top {len(top_congestion)} Congestion Points Queue Length (auto-detected)", fontsize=15, fontweight="bold")
+            ax3.legend(loc="upper right", fontsize=10, framealpha=0.9)
+            ax3.grid(True, alpha=0.3, linestyle="--")
+            max_q = max([cp["max_q_kb"] for cp in top_congestion], default=1000)
+            ax3.set_ylim(-50, max_q * 1.15)
+            ax3.tick_params(labelsize=11)
+
+            plt.tight_layout()
+            output_file = os.path.join(PLOTS_DIR, f"workload_{args.algo_name.lower()}_cc{args.ccMode}_load{load_tag(load)}.png")
+            plt.savefig(output_file, dpi=150, bbox_inches="tight")
+            plt.close(fig)
+            print(f"Plot saved: {output_file}\n")
+
+            ip_to_node = parse_ip_to_node_map(iter_log_lines())
+            tx_rates = parse_tx_rate(iter_log_lines(), ip_to_node, query_flow_keys)
+            cnp_events = parse_cnp_events(iter_log_lines(), ip_to_node, query_flow_keys)
+            # PFC 事件解析与受影响流映射（基于拓扑端口映射 + 最短路径）
+            pfc_events = parse_pfc_events(pfc_out)
+            topo_for_map = args.topology or read_config_value(content, "TOPOLOGY_FILE", "")
+            port_map, topo_adj = parse_topology_adjacency(topo_for_map)
+            pfc_by_flow = map_pfc_events_to_flows(pfc_events, port_map, topo_adj, sorted(tx_rates))
+            os.makedirs(TXRATE_DIR, exist_ok=True)
+            tx_rate_output_file = os.path.join(
+                TXRATE_DIR,
+                f"workload_txrate_{args.algo_name.lower()}_cc{args.ccMode}_load{load_tag(load)}.png",
+            )
+            if tx_rates:
+                plot_tx_rate(tx_rates, cnp_events, pfc_by_flow, tx_rate_output_file, args.algo_name, args.ccMode, load)
+            else:
+                print("Warning: no query-flow TX RATE data was parsed; skipping TX RATE plot. "
+                      "Check that periodic TX-rate sampling and routing-table audit logs are enabled.")
 
         fct_ns = []
+        intra_fct_ns = []  # 域内流 FCT（IP 格式 11.DC号.0.主机号，第二字节相同即同 DC；含背景流+域内 query 流）
         if os.path.exists(fct_out):
             with open(fct_out, "r", encoding="utf-8", errors="replace") as f:
                 for line in f:
@@ -712,9 +737,18 @@ def run_and_plot(args):
                     if len(parts) < 7:
                         continue
                     try:
-                        fct_ns.append(float(parts[6]))
+                        fct_value = float(parts[6])
                     except ValueError:
                         continue
+                    fct_ns.append(fct_value)
+                    if len(parts) >= 9:
+                        try:
+                            sip = int(parts[0], 16)
+                            dip = int(parts[1], 16)
+                            if (sip >> 16 & 0xFF) == (dip >> 16 & 0xFF):
+                                intra_fct_ns.append(fct_value)
+                        except ValueError:
+                            pass
 
         print(f"{'='*80}")
         print(f"Statistics - {args.algo_name}")
@@ -769,26 +803,34 @@ def run_and_plot(args):
                 print(f"  {link_desc}: PAUSE={cnt['pause']} RESUME={cnt['resume']}")
         else:
             print(f"PFC stats: PAUSE=0  RESUME=0 (no events)")
+        # 丢包统计终端摘要
+        total_drop_packets = sum(drop_node_packets.values())
+        total_drop_bytes = sum(drop_node_bytes.values())
+        print(f"Drop stats: {total_drop_packets} packets ({total_drop_bytes} bytes)")
+        for node_id, cnt in sorted(drop_node_packets.items(), key=lambda x: -x[1])[:5]:
+            print(f"  node {node_id}: {cnt} packets ({drop_node_bytes[node_id]} bytes)")
         # ePFC (ccMode=17) 事件统计：打标 / CCF 生成与边缘建表 / 边缘暂停恢复
         epfc_stats = {}
-        for line in lines:
+        for line in iter_log_lines():
             m2 = re.search(r"\[EPFC_(XOFF|XON|MARK|CCF_GEN|CCF_EDGE)\]", line)
             if m2:
                 epfc_stats[m2.group(1)] = epfc_stats.get(m2.group(1), 0) + 1
         if epfc_stats:
             epfc_desc = "  ".join(f"{k}={v}" for k, v in sorted(epfc_stats.items()))
             print(f"ePFC stats: {epfc_desc}")
-        print(f"Image file: {output_file}")
-        if tx_rates:
-            print(f"TX RATE image file: {tx_rate_output_file}")
+        if not args.light:
+            print(f"Image file: {output_file}")
+            if tx_rates:
+                print(f"TX RATE image file: {tx_rate_output_file}")
 
         query_flows = []
         if os.path.exists(query_fct_out):
             query_flows = analyze_query_flow_fct(query_fct_out)
 
-        # 写入分析数据到文件
-        os.makedirs(ANALYSIS_DIR, exist_ok=True)
-        analysis_file = os.path.join(ANALYSIS_DIR, f"analysis_{args.algo_name.lower()}_cc{args.ccMode}_load{load_tag(load)}.txt")
+        # 写入分析数据到文件（--light 模式输出到 results/big-simulator/）
+        analysis_dir = BIG_ANALYSIS_DIR if args.light else ANALYSIS_DIR
+        os.makedirs(analysis_dir, exist_ok=True)
+        analysis_file = os.path.join(analysis_dir, f"analysis_{args.algo_name.lower()}_cc{args.ccMode}_load{load_tag(load)}.txt")
         with open(analysis_file, 'w', encoding='utf-8') as af:
             af.write(f"{'='*80}\n")
             af.write(f"Statistics - {args.algo_name} (ccMode={args.ccMode})\n")
@@ -823,6 +865,12 @@ def run_and_plot(args):
                 af.write(f"P50 FCT: {np.percentile(fct_ms, 50):.6f} ms\n")
                 af.write(f"P95 FCT: {np.percentile(fct_ms, 95):.6f} ms\n")
                 af.write(f"P99 FCT: {np.percentile(fct_ms, 99):.6f} ms\n")
+            if intra_fct_ns:
+                intra_ms = np.array(intra_fct_ns) / 1e6
+                af.write(f"\nIntra-DC flows only (background + intra-DC query): {len(intra_ms)} flows\n")
+                af.write(f"Intra-DC Average FCT: {np.mean(intra_ms):.6f} ms\n")
+                af.write(f"Intra-DC Min FCT: {np.min(intra_ms):.6f} ms\n")
+                af.write(f"Intra-DC Max FCT: {np.max(intra_ms):.6f} ms\n")
             else:
                 af.write("No completed flow data\n")
 
@@ -871,7 +919,20 @@ def run_and_plot(args):
                     af.write(f"PFC by switch: {sw_detail}\n")
             else:
                 af.write("PAUSE: 0  RESUME: 0 (no events)\n")
-            
+
+            # 丢包统计（switch-node mmu 准入失败，即 buffer 满；仿真结束 DoDispose 汇总）
+            total_drop_packets = sum(drop_node_packets.values())
+            total_drop_bytes = sum(drop_node_bytes.values())
+            af.write(f"\n{'='*80}\n")
+            af.write("Drop Statistics\n")
+            af.write(f"{'='*80}\n")
+            af.write(f"Total dropped packets: {total_drop_packets}\n")
+            af.write(f"Total dropped bytes: {total_drop_bytes}\n")
+            if drop_node_packets:
+                for node_id in sorted(drop_node_packets, key=lambda n: -drop_node_packets[n]):
+                    af.write(f"  node {node_id}: {drop_node_packets[node_id]} packets "
+                             f"({drop_node_bytes[node_id]} bytes)\n")
+
             # Query 流分析
             af.write(f"\n{'='*80}\n")
             af.write("Query Flow FCT Analysis\n")
@@ -923,7 +984,7 @@ def run_and_plot(args):
         
         print(f"Analysis file: {analysis_file}")
         print(f"{'='*80}\n")
-        return output_file
+        return analysis_file if args.light else output_file
     finally:
         pass
 
@@ -969,6 +1030,9 @@ Examples:
                         help="Override TOPOLOGY_FILE in config (relative to ns-3.39)")
     parser.add_argument("--query-flow", type=str, default=None,
                         help="Override QUERY_FLOW_FILE in config (relative to ns-3.39)")
+    parser.add_argument("--light", action="store_true",
+                        help="Big-simulator mode: skip plots and per-flow TX-rate collection; "
+                             "only FCT / bottleneck queue / PFC stats; analysis -> results/big-simulator/")
     args = parser.parse_args()
 
     if args.config:
