@@ -104,14 +104,14 @@ def load_query_flow_order(query_flow_file):
     return order
 
 
-def plot_txrate_perflow(flow_tp, flow_order, t_max, out_pdf, fs=24):
-    """每条流独立颜色的 TX-rate 图：图例 F0/F1/...，40G 与公平份额两条虚线。"""
+def plot_txrate_perflow(flow_tp, flow_order, t_max, out_pdf, fs=24, access_gbps=100.0):
+    """每条流独立颜色的 TX-rate 图：图例 F0/F1/...，接入容量与公平份额两条虚线。"""
     plt.rcParams["font.family"] = "DejaVu Sans"
     plt.rcParams["axes.unicode_minus"] = False
     fig, ax = plt.subplots(figsize=(8, 6))
     colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
     n = len(flow_order)
-    fair = 40.0 / n if n else 0.0  # 全部流共享 host4 的 40G 接入：max-min 公平份额
+    fair = access_gbps / n if n else 0.0  # 全部流共享接收端接入容量：max-min 公平份额
     for idx, key in enumerate(flow_order):
         d = flow_tp.get(key)
         if not d:
@@ -119,9 +119,9 @@ def plot_txrate_perflow(flow_tp, flow_order, t_max, out_pdf, fs=24):
             continue
         ax.plot(d["times"], d["rates"], color=colors[idx % len(colors)],
                 lw=1.8, label=f"F{idx}", alpha=0.9)
-    # 参考线：40G 接入总容量 + 公平份额（40G/流数）
-    ax.axhline(y=40.0, color="gray", ls="--", lw=1.2, alpha=0.8)
-    ax.text(0.5, 40.8, "40G", color="gray", fontsize=fs, ha="left", va="bottom")
+    # 参考线：接入总容量 + 公平份额（接入容量/流数）
+    ax.axhline(y=access_gbps, color="gray", ls="--", lw=1.2, alpha=0.8)
+    ax.text(0.5, access_gbps + 0.8, f"{access_gbps:g}G", color="gray", fontsize=fs, ha="left", va="bottom")
     if fair > 0:
         ax.axhline(y=fair, color="tab:orange", ls="--", lw=1.2, alpha=0.8)
         ax.text(0.5, fair + 0.8, f"Fair {fair:.1f}G", color="tab:orange",
@@ -268,6 +268,9 @@ def main():
                              "colors with F0/F1/... legend and fair-share line")
     parser.add_argument("--ymax", type=float, default=50.0,
                         help="throughput y-axis max in Gbps (default: 50)")
+    parser.add_argument("--access-gbps", type=float, default=100.0,
+                        help="receiver access capacity in Gbps for perflow fair-share "
+                             "lines (default: 100, testbed all-100G)")
     ARGS = parser.parse_args()
 
     with open(CONFIG_FILE, "r", encoding="utf-8", errors="replace") as f:
@@ -326,7 +329,8 @@ def main():
     if ARGS.mode == "perflow":
         flow_order = load_query_flow_order(query_flow_file)
         out_pdf = os.path.join(EVAL_DIR, f"{ARGS.out_name}.pdf")
-        plot_txrate_perflow(flow_tp, flow_order, t_max, out_pdf, fs=FS)
+        plot_txrate_perflow(flow_tp, flow_order, t_max, out_pdf, fs=FS,
+                            access_gbps=ARGS.access_gbps)
         return
 
     # txrate: 单图所有流同轴；full: 吞吐 + 队列竖版双图

@@ -715,16 +715,15 @@ void DciExt::PeriodicTick() {
                 branch = "CONGESTED";
             } else {
                 // c. RTT < RTT_t - sigma：队列低于目标，增速探测
-                //   Wt = (W/RTT) × RTT_t（已移除 1/D − 1/Dt 项：该项在 D→0 时
-                //   发散，导致低 RTT 窗口 R_avbl 直冲 B 顶格，跨域流借 PROBE 抢占）
+                //   速率估计源由 W/T（发送窗口字节/实测RTT）改为 ACK 返回速率：
+                //   ackRateBps 与 STEADY/CONGESTED 分支同源，口径统一，
+                //   不受发送侧 burst/窗口相位错位影响；保留 RTT_t 比例放大
                 if (a.txBytes == 0) {
-                    branch = "PROBE_SKIP"; // 本窗无实际发送，W 无数据可判，保持不变
+                    branch = "PROBE_SKIP"; // 本窗无实际发送，保持不变
                 } else {
                 double RTTs = rttAvgUs * 1e-6;     // 上个T实测RTT（s）
                 double rttTs = rttT * 1e-6;        // RTT_t（s）
-                double W = (double)a.txBytes;      // 上个T DCI→DC 发送量（B）
-                double Wt = (W / RTTs) * rttTs;
-                double rNewBps = Wt / tSec * 8.0; // Wt 为字节 → ×8 转 bps（与 ackRateBps 口径一致）
+                double rNewBps = ackRateBps * (rttTs / RTTs); // ACK 速率 × RTT_t 放大
                 if (rNewBps > m_dipBwBps)
                     rNewBps = m_dipBwBps;      // clamp 到 B
                 if (rNewBps < (m_dipBwBps / 64.0))

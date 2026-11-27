@@ -13,8 +13,8 @@ NIC_DELAY 15000
 
 # ===== 拓扑和流量文件 =====
 
-TOPOLOGY_FILE examples/CrossDC-Algos/config/topology/topology-multiDC.txt
-QUERY_FLOW_FILE examples/CrossDC-Algos/config/query-flow/query-flow-multiDC.txt
+TOPOLOGY_FILE examples/CrossDC-Algos/config/topology/topology-2DC.txt
+QUERY_FLOW_FILE examples/CrossDC-Algos/config/query-flow/query-flow-20.txt
 TRACE_FILE mix/trace.txt
 TRACE_OUTPUT_FILE mix/mix.tr
 
@@ -63,7 +63,7 @@ MIN_RATE 100Mb/s
 # Bifrost 部署交换机（周期 PFC 从该 DCI 交换机发出）：
 #   small-multiDC：21（DC_A 侧 WAN 出口；关注 DC_C 方向时可改 23）
 #   big-2DC：276（发送侧 DCI）
-BIFROST_DEPLOY_SWITCH 21
+BIFROST_DEPLOY_SWITCH 276
 BIFROST_PFC_PERIOD 100
 
 # ================================================================================
@@ -85,8 +85,8 @@ GATEWAY_TYPE 0
 # DCI 网关部署（值格式：节点个数 + 节点 ID 列表；发送侧 = WAN 出口，接收侧 = WAN 入口）
 #   small-multiDC：发送侧 2 台（SW21、SW23），接收侧 1 台（SW22）—— 即现行值
 #   big-2DC：发送侧 1 台（SW276），接收侧 1 台（SW553）
-GATEWAY_SRC 2 21 23
-GATEWAY_DST 1 22
+GATEWAY_SRC 1 276
+GATEWAY_DST 1 553
 MAX_ATC_VOQ_COUNT 128
 MAX_ATC_VOQ_RATE 100000000000
 ATC_VOQ_MAX_SIZE 1000000
@@ -109,17 +109,17 @@ DCIEXT_SND_TICK_US 400
 # 期望跨域流排队时延 Dt（us）：RTT_t = RTT_base + Dt
 DCIEXT_DT_US 10
 # RTT 目标区间容差 sigma（us）
-DCIEXT_SIGMA_US 6
+DCIEXT_SIGMA_US 8
 DCIEXT_DIP_BW_G 40
 # 新流观察期（MB，线速传输）：期满发学费 CNP 后静默让 alpha 衰减
-DCIEXT_OBSERVE_MB 10
+DCIEXT_OBSERVE_MB 4
 DCIEXT_SILENT_US 400
 # 流老化时长 = N 个周期 T（无数据/ACK 即移出表一/表二计数）
 DCIEXT_AGING_PERIODS 4
 # 发送方 DCI 交换机列表（值格式：节点个数 + 节点 ID；发送侧 = WAN 出口）
 #   small-multiDC：2 台 —— SW21（DC_A 方向 WAN 出口）、SW23（DC_C 方向 WAN 出口）
 #   big-2DC：1 台 —— SW276
-DCIEXT_SENDER_TAX_NODES 2 21 23
+DCIEXT_SENDER_TAX_NODES 1 276
 
 # ================================================================================
 # [ePFC] ccMode=17 - extended PFC：PFC 的流级扩展（所有交换机打标 + 边缘执行）
@@ -135,7 +135,7 @@ EPFC_DCI_TH_KB 256
 EPFC_RTT_INTERNAL_US 30
 EPFC_AGING_RTTS 2
 EPFC_UPDATE_T_US 1000
-EPFC_RX_DCI_NODES 1 22
+EPFC_RX_DCI_NODES 1 553
 # 固定 rv 测试（Gbps，0=正常采样驱动）：>0 时接收方 DCI 表 rv 钉死该值，
 # 窗内 MIN 棘轮旁路，CCF 双向改写为该值——隔离 rv 塌缩变量，单检门控执行层
 EPFC_FIXED_RV_G 20
@@ -199,7 +199,6 @@ MULTI_RATE 0
 SAMPLE_FEEDBACK 0
 PINT_LOG_BASE 1.05
 PINT_PROB 1.0
-
 RATE_BOUND 1
 ACK_HIGH_PRIO 0
 LINK_DOWN 0 0 0
@@ -223,4 +222,4 @@ QLEN_MON_END 2000000000
 # testbed 拓扑: 4 5 6 7
 #   small-multiDC：全部 12 台交换机 SW12-SW23（瓶颈一般在 SW14/SW19/SW22 的 WAN 入口侧）
 #   big-2DC：42 台 —— DC0 ToR 256-263 + Spine 264-276、DC1 ToR 533-540 + Spine 541-553
-QLEN_MON_SWITCHES 12 13 14 15 16 17 18 19 20 21 22 23 
+QLEN_MON_SWITCHES 256 257 258 259 260 261 262 263 264 265 266 267 268 269 270 271 272 273 274 275 276 533 534 535 536 537 538 539 540 541 542 543 544 545 546 547 548 549 550 551 552 553

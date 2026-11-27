@@ -102,8 +102,8 @@ class ThemisGateway : public Object {
     // FIFO passes the high watermark (forward them directly instead), and
     // resume recirculation only after it drains below the low watermark. The
     // band in between keeps the previous decision to avoid flip-flopping.
-    uint64_t m_loopHighWatermark = 2500ull * 1024;
-    uint64_t m_loopLowWatermark = 2000ull * 1024; // Final: 2000KB resume / 2500KB stop
+    uint64_t m_loopHighWatermark = 10000ull * 1024;
+    uint64_t m_loopLowWatermark = 9000ull * 1024; // Final: 9000KB resume / 10000KB stop
     bool m_loopBypass = false;
     uint64_t m_bypassCount = 0;
 
