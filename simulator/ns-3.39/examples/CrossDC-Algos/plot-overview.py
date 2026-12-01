@@ -1,282 +1,298 @@
-import os
-import numpy as np
+from pathlib import Path
+
 import matplotlib.pyplot as plt
-from matplotlib.path import Path
-from matplotlib.patches import FancyBboxPatch, Circle, Rectangle, Polygon, PathPatch
+import numpy as np
+from matplotlib.patches import Circle, FancyBboxPatch, Polygon, Rectangle
 
-INK = "#21303A"
-CONTROL = "#46516A"
-CONTROL_TEXT = "#2E4059"
-DATA = "#086B69"
-DATA_TEXT = "#353535"
-ACK = "#52606A"
-BORDER = "#B7C1C8"
 
-# 与拓扑图同宽。字号、线宽均为印刷点。
-FIGURE_WIDTH_IN = 7.2
+INK = "#231F20"
+GRAPHITE = "#404040"
+# Line palette based on HULL (NSDI '12, Fig. 1) and EyeQ (NSDI '13, Fig. 1).
+STARTUP_CNP = "#B33277"
+PACED_CNP = "#FF2600"
+ALLOCATION = "#BC8000"   # Per-source bandwidth grant from the receiver DCI
+INITIAL_ALPHA = "#516580"
+CURRENT_RATE = "#7642A2"
+ACK_RATE = "#78731C"
+LOCAL_RTT = "#007C87"
+ACK = "#008000"          # Returning ACK packets
+DATA = "#0433FF"         # Forwarding path and RDMA data packets
+BORDER = "#626262"
+MODULE_EDGE = "#585858"
+RULE = "#858585"
+HEADER = "#F4F4F4"
+CORE_HEADER = "#EAEAEA"
+DATA_BAND = "#F1F1F1"
+PAPER_WIDTH = 7.2       # inches
 PNG_DPI = 435
-LANE_SIZE = 10.0
-BODY_SIZE = 9.0
-NOTE_SIZE = 8.25
+BODY = 7.0
+TITLE = 7.4
+DATA_LINEWIDTH = 1.85
+RULE_LINEWIDTH = 0.36
+DASH = (0, (2.7, 1.9))
 
 
-def label(ax, x, y, string, size=BODY_SIZE, *, color=INK, bold=False, align="center"):
-    return ax.text(
-        x, y, string, ha=align, va="center", fontsize=size,
-        color=color, fontweight="bold" if bold else "normal", linespacing=1.1, zorder=8,
-    )
+def label(ax, x, y, text, size=BODY, *, color=INK, bold=False, align="center"):
+    return ax.text(x, y, text, ha=align, va="center", fontsize=size, color=color,
+                   fontweight="bold" if bold else "normal", linespacing=1.10, zorder=8)
 
 
-def add_rbox(ax, x1, y1, x2, y2, fc, ec, lw=0.9, r=0.20, zorder=2):
-    """绘制无额外外扩边距的圆角矩形 (坐标即边框中心位置)"""
-    box = FancyBboxPatch(
-        (x1, y1),
-        x2 - x1,
-        y2 - y1,
-        boxstyle=f"round,pad=0,rounding_size={r}",
-        facecolor=fc,
-        edgecolor=ec,
-        linewidth=lw,
-        zorder=zorder,
-    )
-    ax.add_patch(box)
-    return box
+def box(ax, x, y, w, h, *, fill="none", edge=BORDER, radius=0, lw=0.45, z=2):
+    patch = FancyBboxPatch((x, y), w, h, boxstyle=f"round,pad=0,rounding_size={radius}",
+                           facecolor=fill, edgecolor=edge, lw=lw, zorder=z)
+    ax.add_patch(patch)
+    return patch
 
 
-def add_badge(ax, cx, cy, num_str, color, radius=0.315, zorder=4):
-    """绘制模块编号圆标。"""
-    circ = Circle((cx, cy), radius=radius, facecolor=color, edgecolor="none", zorder=zorder)
-    ax.add_patch(circ)
-    ax.text(
-        cx,
-        cy,
-        num_str,
-        color="#ffffff",
-        fontsize=NOTE_SIZE,
-        fontweight="bold",
-        ha="center",
-        va="center",
-        zorder=zorder + 1,
-    )
+def line(ax, points, color, lw=0.8, *, dashed=False, z=4):
+    xs, ys = zip(*points)
+    ax.plot(xs, ys, color=color, lw=lw, linestyle=DASH if dashed else "-",
+            solid_capstyle="butt", dash_capstyle="butt", solid_joinstyle="round", zorder=z)
 
 
-def draw_arrow(ax, x1, y1, x2, y2, color, lw=1.25, dashed=False, head_len=0.25, head_wid=0.32, zorder=4):
-    """绘制带实心三角箭头的直线（虚线模式下箭头保持实心不破碎）"""
-    dx, dy = x2 - x1, y2 - y1
-    length = np.hypot(dx, dy)
-    ux, uy = dx / length, dy / length
-    px, py = -uy, ux
-
-    # 箭杆终点退到箭头底边中心，防止线条刺穿矢量箭头尖端
-    bx, by = x2 - ux * head_len, y2 - uy * head_len
-    ls = (0, (3.7, 1.6)) if dashed else "-"
-    ax.plot(
-        [x1, bx],
-        [y1, by],
-        color=color,
-        linewidth=lw,
-        linestyle=ls,
-        solid_capstyle="round",
-        dash_capstyle="round",
-        zorder=zorder,
-    )
-
-    head = Polygon(
-        [
-            (x2, y2),
-            (bx + px * (head_wid / 2.0), by + py * (head_wid / 2.0)),
-            (bx - px * (head_wid / 2.0), by - py * (head_wid / 2.0)),
-        ],
-        closed=True,
-        facecolor=color,
-        edgecolor=color,
-        linewidth=lw,
-        joinstyle="round",
-        zorder=zorder + 1,
-    )
-    ax.add_patch(head)
+def arrow(ax, points, color, *, lw=0.95, head=4.2, dashed=False, open_head=False):
+    """Terminate a polyline with an outlined or filled arrowhead."""
+    tip = np.array(points[-1])
+    delta = tip - points[-2]
+    direction = delta / np.linalg.norm(delta)
+    base = tip - head * direction
+    normal = head * 0.53 * np.array([-direction[1], direction[0]])
+    line(ax, [*points[:-1], base], color, lw, dashed=dashed)
+    ax.add_patch(Polygon([tip, base + normal, base - normal],
+                         facecolor="white" if open_head else color,
+                         edgecolor=color if open_head else "none",
+                         linewidth=0.65, joinstyle="round", zorder=5))
 
 
-def packet_train(ax, center_x, y, *, count, width, height, fill, edge="none"):
-    """沿转发线居中绘制一组等间距的报文。"""
-    pitch = width + 0.16
-    left = center_x - ((count - 1) * pitch + width) / 2
+def title_band(ax, frame, height, fill):
+    bounds = frame.get_bbox()
+    strip = Rectangle((bounds.x0, bounds.y0), bounds.width, height,
+                      facecolor=fill, edgecolor="none", zorder=frame.get_zorder() - 0.1)
+    strip.set_clip_path(frame)
+    ax.add_patch(strip)
+    line(ax, [(bounds.x0, bounds.y0 + height), (bounds.x1, bounds.y0 + height)],
+         RULE, RULE_LINEWIDTH, z=frame.get_zorder())
+
+
+def module(ax, x, y, w, h, title, number=None):
+    # The strip sits below the outline but above the white card body.
+    box(ax, x, y, w, h, fill="white", edge="none", z=2)
+    frame = box(ax, x, y, w, h, edge=MODULE_EDGE if number else BORDER,
+                lw=0.6 if number else 0.45, z=3)
+    title_band(ax, frame, 14, CORE_HEADER if number else "white")
+    if number:
+        cx, cy = x + 7.4, y + 7
+        ax.add_patch(Circle((cx, cy), 4.3, facecolor="none", edgecolor=INK, lw=0.72, zorder=5))
+        label(ax, cx, cy, str(number), 6.8, bold=True)
+        label(ax, x + 15, cy, title, TITLE, bold=True, align="left")
+    else:
+        label(ax, x + w / 2, y + 7, title, TITLE, bold=True)
+
+
+def table(ax, x, y, widths, heights, rows):
+    """Use horizontal rules to separate the column labels and values."""
+    xs = x + np.r_[0, np.cumsum(widths)]
+    ys = y + np.r_[0, np.cumsum(heights)]
+    for yy in ys:
+        line(ax, [(x, yy), (xs[-1], yy)], RULE, RULE_LINEWIDTH)
+    for i, row in enumerate(rows):
+        for j, text in enumerate(row):
+            label(ax, (xs[j] + xs[j + 1]) / 2, (ys[i] + ys[i + 1]) / 2, text, 6.8)
+
+
+def probe_panel(ax, x, y, w):
+    module(ax, x, y, w, 66, "Bounded probe & warm-up", 1)
+    left, right = x + 19.5, x + 74
+    top, bottom = y + 31, y + 54
+    label(ax, left - 4, y + 22, r"$\alpha$", 8.5)
+    label(ax, (left + right) / 2, y + 22, "Warm-up", 6.3)
+    for value, yy in [("1", top), ("0", bottom)]:
+        label(ax, left - 3, yy, value, 6.2, color=GRAPHITE, align="right")
+        line(ax, [(left - 1.5, yy), (left, yy)], GRAPHITE, 0.55)
+    line(ax, [(left, top - 2), (left, bottom), (right, bottom)], GRAPHITE, 0.55)
+    # New QP with no incidental CNPs. During silence, UpdateAlphaMlx multiplies
+    # alpha by (1 - g) on each tick. Parameters below are from config-workload.txt.
+    gain, tick_us, silent_us = 1 / 256, 1, 400
+    ticks = np.arange(silent_us // tick_us + 1)
+    alpha = (1 - gain) ** ticks
+    tick_x = left + (right - left) * ticks * tick_us / silent_us
+    tick_y = bottom - (bottom - top) * alpha
+    ax.step(tick_x, tick_y, where="post", color=GRAPHITE, lw=1.0, zorder=5)
+    ax.plot(right, tick_y[-1], "o", color=GRAPHITE, markersize=2.4, zorder=6)
+    label(ax, left, bottom + 5, "0", 6.2)
+    label(ax, right + 3, bottom + 5, f"{silent_us} µs", 6.2, align="right")
+    label(ax, x + 79, y + 33, "Cap probe bytes", align="left")
+    label(ax, x + 79, y + 49, "No new CNPs\n" + rf"$\alpha \approx {alpha[-1]:.1f}$ at end", align="left")
+
+
+def synthesis_panel(ax, x, y, w):
+    module(ax, x, y, w, 77, "Rate-ratio-indexed CNP synthesis", 3)
+    table_x = x + 4
+    widths = [28, 36]
+    label(ax, table_x + sum(widths) / 2, y + 28, "DCQCN\nlookup table", bold=True)
+    table(ax, table_x, y + 39, widths, [13, 13], [
+        [r"$P_{s,d}/R_{s,d}$", "CNP count"],
+        [r"$\cdots$", r"$\cdots$"],
+    ])
+    divider = table_x + sum(widths) + 3
+    line(ax, [(divider, y + 21), (divider, y + 70)], RULE, RULE_LINEWIDTH)
+    for offset, action in [(27, "Query by target/\ncurrent rate ratio"),
+                           (46, "Emit paced CNPs\nat fixed intervals"),
+                           (65, "Filter redundant\nremote CNPs")]:
+        label(ax, divider + 4, y + offset, action, align="left")
+
+
+def allocation_panel(ax, x, y, w):
+    module(ax, x, y, w, 109, "Per-DIP bandwidth allocation", 2)
+    # Cycle order and labels follow the reference.
+    nodes = [(x + 35, y + 27, 44, "CONGESTED"), (x + 54, y + 49, 24, "HOLD"),
+             (x + 35, y + 70, 29, "PROBE"), (x + 18, y + 49, 31, "STEADY")]
+    for cx, cy, width, caption in nodes:
+        box(ax, cx - width / 2, cy - 5.3, width, 10.6, fill="white",
+            edge=MODULE_EDGE, radius=5.3, lw=0.5, z=4)
+        label(ax, cx, cy, caption, 5.9, bold=True)
+    for (sx, sy, _, _), (ex, ey, _, _) in zip(nodes, nodes[1:] + nodes[:1]):
+        # Join the flat top/bottom edges, keeping all four labels clear.
+        sign = np.sign(ey - sy)
+        arrow(ax, [(sx + (ex - sx) * 0.25, sy + sign * 5.3),
+                   (ex - (ex - sx) * 0.25, ey - sign * 5.3)], GRAPHITE, head=2.6, lw=0.66)
+    line(ax, [(x + 68, y + 20), (x + 68, y + 76)], RULE, RULE_LINEWIDTH)
+    notes_x = x + 73
+    label(ax, notes_x, y + 25, "Track intra-DC RTT", 6.6, align="left")
+    label(ax, notes_x, y + 39, "Track congestion\nhistory", 6.6, align="left")
+    label(ax, notes_x, y + 56, "Estimate available\nBW " + r"$R_{\mathrm{avbl},d}$", 6.6, align="left")
+    label(ax, notes_x, y + 72, "Share by source DC", 6.6, align="left")
+    remaining = (w - 10 - 38) / 4
+    table(ax, x + 5, y + 82, [38] + [remaining] * 4, [11, 12], [
+        ["Source DC", "1", "2", r"$\cdots$", r"$N$"],
+        ["Bandwidth", r"$P_{1,d}$", r"$P_{2,d}$", r"$\cdots$", r"$P_{N,d}$"],
+    ])
+
+
+def packet_train(ax, center_x, y, count, width, height, fill, edge):
+    pitch = width + 2.0
+    start = center_x - ((count - 1) * pitch + width) / 2
     for i in range(count):
-        ax.add_patch(Rectangle(
-            (left + i * pitch, y - height / 2), width, height,
-            facecolor=fill, edgecolor=edge, linewidth=0.65, zorder=6,
-        ))
+        ax.add_patch(Rectangle((start + i * pitch, y - height / 2), width, height,
+                               facecolor=fill, edgecolor=edge, lw=0.65, zorder=6))
 
 
-def core_module(ax, left, right, y, number, title):
-    box = add_rbox(ax, left, y - 0.70, right, y + 0.70, "#ECF1F7", "#536883",
-                   lw=0.95, r=0.13, zorder=3).get_bbox()
-    add_badge(ax, left + 0.42, y, number, "#405774", radius=0.255)
-    label(ax, left + 0.83, y, title, bold=True, align="left")
-    return box
-
-
-def wan_link(ax, sender, receiver, data_y, ack_y):
-    """两端分画 Data 和 ACK；DCI 外框之间以一个波形表示共享的 WAN 链路。"""
-    middle_y = (data_y + ack_y) / 2
-    for local_port, wan_port in [(sender.x0, sender.x1), (receiver.x1, receiver.x0)]:
-        bend = 0.65 if wan_port > local_port else -0.65
-        for y, color, lw in [(data_y, DATA, 1.25), (ack_y, ACK, 0.85)]:
-            vertices = [(local_port, y), (wan_port - bend, y),
-                        (wan_port - bend / 2, y), (wan_port - bend / 2, middle_y),
-                        (wan_port, middle_y)]
-            path = Path(vertices, [Path.MOVETO, Path.LINETO, Path.CURVE4, Path.CURVE4, Path.CURVE4])
-            ax.add_patch(PathPatch(path, fill=False, edgecolor=color, lw=lw, capstyle="round", zorder=4))
-
-    t = np.linspace(0, 1, 181)
-    x = sender.x1 + (receiver.x0 - sender.x1) * t
-    # 两端的水平切线与 DCI 端口平滑相接。
-    y = middle_y + 0.22 * np.sin(6 * np.pi * t) * np.sin(np.pi * t)
-    ax.plot(x, y, color="#42676B", lw=1.35, solid_capstyle="round", zorder=4)
-    label(ax, (sender.x1 + receiver.x0) / 2, middle_y - 0.65, "WAN", color=DATA_TEXT)
-
-
-def local_rtt_loop(ax, left, right, data_y, ack_y):
-    """从 DCI 的 Data 出口画到 RNIC，再回到同一 DCI 的 ACK 入口。"""
-    separation = ack_y - data_y
-    outbound_y = data_y + 0.26 * separation
-    return_y = ack_y - 0.24 * separation
-    turn = right - 0.39
-    # 三次 Bézier 曲线在中点恰与 RNIC 边界相接。
-    control_x = turn + (right - turn) * 4 / 3
-    vertices = [
-        (left, data_y), (left + 0.24, outbound_y), (turn, outbound_y),
-        (control_x, outbound_y), (control_x, return_y), (turn, return_y),
-        (left + 0.24, return_y), (left, ack_y),
-    ]
-    codes = [Path.MOVETO, Path.LINETO, Path.LINETO, Path.CURVE4,
-             Path.CURVE4, Path.CURVE4, Path.LINETO, Path.LINETO]
-    ax.add_patch(PathPatch(Path(vertices, codes), fill=False, edgecolor=CONTROL,
-                           lw=0.75, linestyle=(0, (3, 2)), zorder=5))
+def wan_link(ax, left, right, ack_y, data_y):
+    t = np.linspace(0, 1, 81)
+    smooth = t * t * (3 - 2 * t)
+    for port, inside in [(left, left - 9), (right, right + 9)]:
+        ax.plot(inside + (port - inside) * t, ack_y + (data_y - ack_y) * smooth,
+                color=ACK, lw=0.9, zorder=4)
+    ax.plot(left + (right - left) * t, data_y + 1.7 * np.sin(4 * np.pi * t) * np.sin(np.pi * t),
+            color=DATA, lw=DATA_LINEWIDTH, zorder=4)
+    label(ax, (left + right) / 2, data_y - 6.8, "WAN", bold=True)
 
 
 @plt.rc_context({"font.family": "sans-serif",
                  "font.sans-serif": ["Arial", "Liberation Sans", "DejaVu Sans"],
                  "mathtext.fontset": "stix", "pdf.fonttype": 42, "ps.fonttype": 42})
 def build_overview(png_path="overview.png", pdf_path="overview.pdf"):
-    width, height = 31.32, 10.68
-    fig = plt.figure(figsize=(FIGURE_WIDTH_IN, FIGURE_WIDTH_IN * height / width),
-                     dpi=PNG_DPI, facecolor="white")
+    # Layout coordinates are printer's points at the final paper width.
+    header_y, bottom = 1.5, 244
+    ack_y, data_y = 208.5, 232
+    # ACK is end-to-end transport feedback. Both lanes use the same WAN link.
+    lane_y = (ack_y + data_y) / 2
+    width, height = PAPER_WIDTH * 72, bottom + header_y
+    fig = plt.figure(figsize=(PAPER_WIDTH, height / 72), dpi=PNG_DPI, facecolor="white")
     ax = fig.add_axes([0, 0, 1, 1], xlim=(0, width), ylim=(height, 0), aspect="equal")
     ax.axis("off")
 
-    # 一套物理边界贯穿两个泳道，RNIC 和 DCI 都只标一次。
-    header_bottom = 1.44
-    add_rbox(ax, 0.10, 6.88, 31.22, 10.49, "#EFEFEF", "none", lw=0, zorder=0)
-    label(ax, 0.13, 3.91, "Control\npath", LANE_SIZE, bold=True, color=CONTROL_TEXT, align="left")
-    label(ax, 0.13, 8.68, "Data\npath", LANE_SIZE, bold=True, color=DATA_TEXT, align="left")
+    tx = (33, 77)
+    sender = (119, 264)
+    receiver = (298, 448)
+    rx = (479, width - 1)
+    box(ax, 0.5, lane_y, width - 1, bottom - lane_y, fill=DATA_BAND, edge="none", z=0)
+    label(ax, 1.0, 101, "Control\npath", 8.5, bold=True, align="left")
+    label(ax, 1.0, data_y, "Data\npath", 8.5, bold=True, align="left")
+    for (left, right), caption in [(tx, "Sender\nRNIC"), (sender, "Sender-side DCI"),
+                                   (receiver, "Receiver-side DCI"), (rx, "Receiver\nRNIC")]:
+        frame = box(ax, left, header_y, right - left, bottom - header_y, z=1)
+        title_band(ax, frame, 19, HEADER)
+        label(ax, (left + right) / 2, header_y + 9.5, caption, 8.2, bold=True)
 
-    devices = []
-    for left, right, title in [
-        (2.36, 5.19, "Sender\nRNIC"),
-        (8.40, 14.65, "Sender-side DCI"),
-        (17.72, 25.92, "Receiver-side DCI"),
-        (28.42, 31.18, "Receiver\nRNIC"),
-    ]:
-        frame = add_rbox(ax, left, 0.12, right, 10.49, "none", BORDER,
-                         lw=0.65, r=0.13, zorder=1)
-        box = frame.get_bbox()
-        header = Rectangle((left, box.y0), box.width, header_bottom - box.y0,
-                           facecolor="#DDECF7", edgecolor="none", zorder=0.5)
-        header.set_clip_path(frame)
-        ax.add_patch(header)
-        ax.plot([left, right], [header_bottom, header_bottom], color=BORDER, lw=0.55, zorder=1)
-        label(ax, (left + right) / 2, 0.81, title, bold=True)
-        devices.append(box)
-    tx, sender, receiver, rx = devices
+    tx_x, rx_x = np.mean(tx), np.mean(rx)
+    label(ax, tx_x, 58, "Unmodified\nDCQCN", 7.8)
+    line(ax, [(tx[0] + 7, 98), (tx[1] - 7, 98)], RULE, RULE_LINEWIDTH)
+    label(ax, tx_x, 146, "Per-QP\nrate control", 7.8)
+    label(ax, rx_x, 102, "Unmodified", 7.0)
 
-    # 核心设计采用同一实线强调色；普通监测功能使用细灰框。
-    probe_y, synth_y = 2.52, 4.93
-    probe = core_module(ax, sender.x0 + 0.22, sender.x1 - 0.99, probe_y,
-                        "1", "Bounded probe\n& warm-up")
-    synth = core_module(ax, probe.x0, probe.x1, synth_y, "3", "Table-driven\nCNP synthesis")
-    allocate = core_module(ax, receiver.x0 + 0.20, receiver.x0 + 4.25, synth_y,
-                           "2", "Per-DIP BW\nallocation")
-    monitor = add_rbox(ax, receiver.x1 - 3.40, probe.y0, receiver.x1 - 0.20, probe.y1,
-                       "white", BORDER, lw=0.60, r=0.13, zorder=3).get_bbox()
-    monitor_x = (monitor.x0 + monitor.x1) / 2
-    label(ax, monitor_x, probe_y, "ACK & RTT\nmonitor")
+    sx = sender[0] + 3
+    sw = sender[1] - 3 - sx
+    probe_y, synth_y = 24, 106
+    probe_panel(ax, sx, probe_y, sw)
+    synthesis_panel(ax, sx, synth_y, sw)
+    for y, caption, color in [(64, "Startup CNPs\n(warm-up)", STARTUP_CNP),
+                              (152, "Paced CNPs\n(rate control)", PACED_CNP)]:
+        arrow(ax, [(sx, y), (tx[1], y)], color, lw=1.08)
+        label(ax, (sender[0] + tx[1]) / 2, y - 10.5, caption, 6.6)
+    join_x = sx + 21
+    arrow(ax, [(join_x, probe_y + 66), (join_x, synth_y)], INITIAL_ALPHA, head=3.6, open_head=True)
+    label(ax, join_x + 6, 98, r"$\alpha_0=0.2$", align="left")
 
-    tx_x = (tx.x0 + tx.x1) / 2
-    rx_x = (rx.x0 + rx.x1) / 2
-    label(ax, tx_x, 2.80, "Unmodified\nDCQCN", NOTE_SIZE)
-    label(ax, tx_x, 4.91, "Per-QP\nrate control", NOTE_SIZE)
-    label(ax, rx_x, 3.82, "Unmodified", NOTE_SIZE)
-    for origin, y, caption in [(probe, probe_y, "Startup CNPs"), (synth, synth_y, "Paced CNPs")]:
-        draw_arrow(ax, origin.x0, y, tx.x1 + 0.02, y, CONTROL, lw=0.90, head_len=0.19, head_wid=0.23)
-        label(ax, (tx.x1 + sender.x0) / 2, y - 0.42, caption, NOTE_SIZE, color=CONTROL_TEXT)
-    draw_arrow(ax, probe.x0 + 0.63, probe.y1, synth.x0 + 0.63, synth.y0 - 0.02,
-               CONTROL, lw=0.75, head_len=0.15, head_wid=0.19)
+    alloc_x, alloc_y = receiver[0] + 3, 78
+    alloc_w = receiver[1] - 9 - alloc_x
+    mx, my, mw, mh = receiver[0] + 24, 24, 111, 37
+    module(ax, mx, my, mw, mh, "ACK & RTT monitor")
+    label(ax, mx + 6, my + 20, r"ACK delivery rate ($R_{\mathrm{ack}}$)", align="left")
+    label(ax, mx + 6, my + 30, r"Intra-DC RTT ($\mathrm{RTT}_{\mathrm{in}}$)", align="left")
+    allocation_panel(ax, alloc_x, alloc_y, alloc_w)
+    for outlet, symbol, color in [(mx + 16, r"$R_{\mathrm{ack}}$", ACK_RATE),
+                                  (mx + 61, r"$\mathrm{RTT}_{\mathrm{in}}$", LOCAL_RTT)]:
+        arrow(ax, [(outlet, my + mh), (outlet, alloc_y)], color, head=3.5, open_head=True)
+        label(ax, outlet + 5, (my + mh + alloc_y) / 2, symbol, align="left")
 
-    # 带宽份额只输入模块 3。监测结果来自模块 2 右侧的本机监测器。
-    feedback_x = (sender.x1 + receiver.x0) / 2
-    draw_arrow(ax, allocate.x0, synth_y, synth.x1 + 0.02, synth_y, CONTROL,
-               lw=1.0, head_len=0.22, head_wid=0.25)
-    label(ax, feedback_x, synth_y - 0.72, "Bandwidth\nshare", NOTE_SIZE, color=CONTROL_TEXT)
-    label(ax, feedback_x, synth_y + 0.43, r"$P_{s,d}$", color=CONTROL_TEXT)
-    ax.plot([monitor_x, monitor_x], [monitor.y1, synth_y], color=CONTROL, lw=0.85, zorder=4)
-    draw_arrow(ax, monitor_x, synth_y, allocate.x1 + 0.02, synth_y, CONTROL,
-               lw=0.85, head_len=0.17, head_wid=0.21)
-    measure_x = (monitor_x + allocate.x1) / 2
-    label(ax, measure_x, synth_y - 0.42, r"$R_{\mathrm{ack}}$", color=CONTROL_TEXT)
-    label(ax, measure_x, synth_y + 0.42, r"$\mathrm{RTT}_{\mathrm{in}}$", color=CONTROL_TEXT)
+    feedback_x = (sx + sw + alloc_x) / 2
+    arrow(ax, [(alloc_x, 152), (sx + sw, 152)], ALLOCATION, lw=1.08)
+    label(ax, feedback_x, 141, "Bandwidth\nallocation", 6.8)
+    label(ax, feedback_x, 159, r"$P_{s,d}$", 8.0)
 
-    # 本地链路标出报文和方向；跨域段只画共享的物理链路。
-    ack_y, data_y = 8.36, 9.51
-    wan_link(ax, sender, receiver, data_y, ack_y)
-    ax.plot([tx_x, tx.x1], [data_y, data_y], color=DATA, lw=1.25, zorder=4)
-    draw_arrow(ax, tx_x, 5.66, tx_x, data_y - 0.03, CONTROL,
-               lw=0.80, head_len=0.18, head_wid=0.21)
-    for left, right in [(tx.x1, sender.x0), (receiver.x1, rx.x0)]:
-        draw_arrow(ax, left, data_y, right - 0.02, data_y, DATA, lw=1.25, head_len=0.20, head_wid=0.25)
-        draw_arrow(ax, right, ack_y, left + 0.02, ack_y, ACK, lw=0.85, head_len=0.18, head_wid=0.22)
-        center = (left + right) / 2
-        packet_train(ax, center, data_y, count=3, width=0.40, height=0.32, fill="#CCE6E2", edge="#578D88")
-        packet_train(ax, center, ack_y, count=2, width=0.29, height=0.20, fill="white", edge=ACK)
+    wan_link(ax, sender[1], receiver[0], ack_y, data_y)
+    line(ax, [(sender[0], ack_y), (sender[1] - 9, ack_y)], ACK, 0.9)
+    line(ax, [(receiver[0] + 9, ack_y), (receiver[1], ack_y)], ACK, 0.9)
+    for left, right in [(tx[1], sender[0]), (receiver[1], rx[0])]:
+        arrow(ax, [(right, ack_y), (left, ack_y)], ACK, lw=0.9, open_head=True)
+        local_center = (left + right) / 2
+        packet_train(ax, local_center, ack_y, 2, 3.0, 2.7, "white", ACK)
+        packet_train(ax, local_center, data_y, 3, 4.4, 4.0, "white", DATA)
+    arrow(ax, [(tx_x, 158), (tx_x, data_y)], GRAPHITE, head=3.8)
+    arrow(ax, [(tx_x, data_y), (sender[0], data_y)], DATA, lw=DATA_LINEWIDTH, head=5.4)
+    line(ax, [(sender[0], data_y), (sender[1], data_y)], DATA, DATA_LINEWIDTH)
+    arrow(ax, [(receiver[0], data_y), (rx[0], data_y)], DATA, lw=DATA_LINEWIDTH, head=5.4)
+    label(ax, np.mean([tx[1], sender[0]]), ack_y - 6.4, "ACK packets", 6.7)
+    label(ax, np.mean([tx[1], sender[0]]), data_y + 6.4, "Data packets", 6.7)
 
-    local_tx_x = (tx.x1 + sender.x0) / 2
-    label(ax, local_tx_x, ack_y - 0.50, "ACK packets", NOTE_SIZE, color=DATA_TEXT)
-    label(ax, local_tx_x, data_y + 0.50, "Data packets", NOTE_SIZE, color=DATA_TEXT)
+    # Sample the sender's outgoing data. The gap at the ACK crossing is intentional.
+    tap, branch_y = sender[1] - 11, 194
+    line(ax, [(tap, data_y), (tap, ack_y + 1.6)], CURRENT_RATE, 0.65, dashed=True)
+    arrow(ax, [(tap, ack_y - 1.6), (tap, branch_y), (sx + 15, branch_y), (sx + 15, synth_y + 77)],
+          CURRENT_RATE, lw=0.65, dashed=True, head=3.0, open_head=True)
+    label(ax, (sx + 15 + tap) / 2, branch_y - 4.5, r"Aggregate rate $R_{s,d}$")
 
-    # RTT 是从 DCI 发出 Data 至对应 ACK 回到同一 DCI 的区间。
-    local_rtt_loop(ax, receiver.x1, rx.x0, data_y, ack_y)
-    label(ax, (receiver.x1 + rx.x0) / 2, ack_y - 0.79, "Intra-DC\nRTT (µs)", NOTE_SIZE, color=DATA_TEXT)
+    # ACK arrival updates delivered bytes and completes the RTT sample for the matching data.
+    ack_tap = receiver[1] - 4.5
+    monitor_input_y = my + 25
+    arrow(ax, [(ack_tap, ack_y), (ack_tap, monitor_input_y), (mx + mw, monitor_input_y)],
+          LOCAL_RTT, lw=0.65, dashed=True, head=3.0, open_head=True)
+    for x, y, color in [(tap, data_y, CURRENT_RATE), (ack_tap, ack_y, LOCAL_RTT)]:
+        ax.add_patch(Circle((x, y), 1.12, facecolor="white", edgecolor=color, lw=0.65, zorder=6))
 
-    # 发送侧只采样 Data；跨过 ACK 和带宽反馈线时留白，避免误读为采样点。
-    send_tap_x = sender.x1 - 0.75
-    bytes_y, rate_y = 3.95, 6.40
-    sample_style = dict(color=CONTROL, lw=0.65, linestyle=(0, (3.6, 2.4)), zorder=4)
-    for start, end in [(data_y, ack_y + 0.14), (ack_y - 0.14, synth_y + 0.14),
-                       (synth_y - 0.14, bytes_y)]:
-        ax.plot([send_tap_x, send_tap_x], [start, end], **sample_style)
-    for branch_y, port_x, box, caption, size in [
-        (bytes_y, probe.x0 + 2.50, probe, "Sent bytes", NOTE_SIZE),
-        (rate_y, synth.x0 + 0.38, synth, r"Aggregate rate $R_{s,d}$", BODY_SIZE),
-    ]:
-        ax.plot([port_x, send_tap_x], [branch_y, branch_y], **sample_style)
-        draw_arrow(ax, port_x, branch_y, port_x, box.y1 + 0.02, CONTROL, lw=0.65,
-                   dashed=True, head_len=0.13, head_wid=0.16)
-        label(ax, (port_x + send_tap_x) / 2, (branch_y + box.y1) / 2 + 0.05,
-              caption, size, color=CONTROL_TEXT)
+    # The local RTT runs from outgoing data at the DCI to the matching returning ACK.
+    start, turn = receiver[1], rx[0] - 4.0
+    mid_y = (data_y + ack_y) / 2
+    radius_y = (data_y - ack_y) / 4
+    theta = np.linspace(np.pi / 2, -np.pi / 2, 51)
+    arc = list(zip(turn + (rx[0] - turn) * np.cos(theta), mid_y + radius_y * np.sin(theta)))
+    line(ax, [(start, data_y), (start + 4, mid_y + radius_y), *arc,
+              (start + 4, mid_y - radius_y), (start, ack_y)], LOCAL_RTT, lw=0.58, dashed=True)
+    label(ax, np.mean([receiver[1], rx[0]]), ack_y - 9, "Intra-DC\nRTT", 6.7)
 
-    # 接收侧仅在 DCI 本地取 Data 出队与 ACK 到达的样本。
-    recv_tap_x = monitor.x1 - 0.37
-    draw_arrow(ax, recv_tap_x, data_y, recv_tap_x, monitor.y1 + 0.02, CONTROL,
-               lw=0.65, dashed=True, head_len=0.14, head_wid=0.17)
-    label(ax, recv_tap_x - 0.20, rate_y - 0.29, "Data / ACK samples", NOTE_SIZE, color=CONTROL_TEXT, align="right")
-    for x, y in [(send_tap_x, data_y), (send_tap_x, rate_y), (recv_tap_x, data_y), (recv_tap_x, ack_y)]:
-        ax.add_patch(Circle((x, y), 0.07, fc="white", ec=CONTROL, lw=0.75, zorder=7))
-
-    for out_path in (png_path, pdf_path):
-        out_dir = os.path.dirname(out_path)
-        if out_dir:
-            os.makedirs(out_dir, exist_ok=True)
-
+    for path in (png_path, pdf_path):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(png_path, dpi=PNG_DPI)
     fig.savefig(pdf_path, format="pdf")
     plt.close(fig)
@@ -284,5 +300,4 @@ def build_overview(png_path="overview.png", pdf_path="overview.pdf"):
 
 
 if __name__ == "__main__":
-    # 默认输出到当前目录；若直接放入论文工程，也可改为 "figure/overview.pdf"
-    build_overview(png_path="overview.png", pdf_path="overview.pdf")
+    build_overview()
