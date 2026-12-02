@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 
 #include "ns3/custom-priority-tag.h"
 #include "ns3/ipv4-header.h"
@@ -201,13 +202,14 @@ bool DciExt::PacketIn(Ptr<NetDevice> device, Ptr<Packet> pkt, CustomHeader &ch) 
                         e.ackedBytes += (uint64_t)(ackSeq - f.ackWatermark);
                         f.ackWatermark = ackSeq;
                         // RTT_cross 采样：确认最近被确认包的出长链->ACK到达差（含两个 5ms 长链）
-                        auto ub = f.dataArrival.upper_bound(ackSeq);
-                        if (ub != f.dataArrival.begin()) {
-                            --ub;
-                            double rttUs = (double)(Simulator::Now() - ub->second).GetTimeStep() / 1000.0;
+                        // ACK.seq 是下一个期望字节，保留从该字节起的包的时间戳。
+                        const auto firstUnacked = f.dataArrival.lower_bound(ackSeq);
+                        if (firstUnacked != f.dataArrival.begin()) {
+                            const Time sent = std::prev(firstUnacked)->second;
+                            double rttUs = (double)(Simulator::Now() - sent).GetTimeStep() / 1000.0;
                             if (rttUs > e.rttCrossMaxUs)
                                 e.rttCrossMaxUs = rttUs;
-                            f.dataArrival.erase(f.dataArrival.begin(), std::next(ub));
+                            f.dataArrival.erase(f.dataArrival.begin(), firstUnacked);
                         }
                     }
                 }
@@ -352,15 +354,15 @@ bool DciExt::PacketIn(Ptr<NetDevice> device, Ptr<Packet> pkt, CustomHeader &ch) 
             // seq < ackSeq 且未消费的项（最近被确认的数据包，含 m_ack_interval
             // 里程碑多包一 ACK 的情况），其出队->ACK到达差即纯 DC 内 RTT。
             // 重复 NACK 不越水位不采样，重传重打时间戳，天然幂等。
-            auto ub = f.dataArrival.upper_bound(ackSeq);
-            if (ub != f.dataArrival.begin()) {
-                --ub; // 最后一个 seq < ackSeq 的项 = 本 ACK 新确认的包
-                double rttUs = (double)(Simulator::Now() - ub->second).GetTimeStep() / 1000.0;
+            const auto firstUnacked = f.dataArrival.lower_bound(ackSeq);
+            if (firstUnacked != f.dataArrival.begin()) {
+                const Time sent = std::prev(firstUnacked)->second;
+                double rttUs = (double)(Simulator::Now() - sent).GetTimeStep() / 1000.0;
                 f.rttCnt++;
                 f.rttSumUs += rttUs;
                 if (rttUs < f.rttMinUs) f.rttMinUs = rttUs;
                 if (rttUs > f.rttMaxUs) f.rttMaxUs = rttUs;
-                f.dataArrival.erase(f.dataArrival.begin(), std::next(ub)); // 清 ≤已确认项防泄漏
+                f.dataArrival.erase(f.dataArrival.begin(), firstUnacked);
             }
         }
     }
