@@ -4,7 +4,7 @@ DCIEXT evaluation figure generator.
 
 内容与 run_single_workload_algo.py 的 workload 图一致，但按论文图规格裁剪：
   - 上图：query flow 接收吞吐量（图例 Intra-DC Flow / Inter-DC Flow），
-          y 轴 0~50 Gbps，标注 20G / 40G 参考线
+          y 轴默认 0~40 Gbps，保留 20G / 40G 参考线
   - 下图：仅 SW14 Port1（接收侧 DCI 网关）队列长度（图例 Bottleneck），
           不画 qRef 参考线
   - 两图共用 x 轴，只截取前 40ms，无任何标题
@@ -238,7 +238,7 @@ def parse_log(log_file, query_keys):
                 if len(parts) >= 5 and parts[2].isdigit() and parts[3].isdigit():
                     if int(parts[2]) == ARGS.sw and int(parts[3]) == ARGS.port:
                         queue["times"].append(float(parts[1]) / 1e9 * 1000)  # ns -> ms
-                        queue["queues"].append(float(parts[4]) / 1024.0)     # B -> KB
+                        queue["queues"].append(float(parts[4]) / 1000.0)     # B -> KB
     return flow_tp, queue
 
 
@@ -260,14 +260,14 @@ def main():
     parser.add_argument("--query-flow", default=None,
                         help="override QUERY_FLOW_FILE from config; "
                              "'none' disables flow filtering (all [FLOW TP] streams kept)")
-    parser.add_argument("--qymax", type=float, default=None,
-                        help="queue y-axis max in KB (default: matplotlib auto, per-log)")
+    parser.add_argument("--qymax", type=float, default=1000.0,
+                        help="queue y-axis max in KB (default: 1000)")
     parser.add_argument("--mode", choices=["full", "txrate", "perflow"], default="full",
                         help="full = throughput + queue panels; txrate = single panel, "
                              "all flow TX-rate curves on one axis; perflow = per-flow "
                              "colors with F0/F1/... legend and fair-share line")
-    parser.add_argument("--ymax", type=float, default=50.0,
-                        help="throughput y-axis max in Gbps (default: 50)")
+    parser.add_argument("--ymax", type=float, default=40.0,
+                        help="throughput y-axis max in Gbps (default: 40)")
     parser.add_argument("--access-gbps", type=float, default=100.0,
                         help="receiver access capacity in Gbps for perflow fair-share "
                              "lines (default: 100, testbed all-100G)")
@@ -352,12 +352,9 @@ def main():
                        label=label if i == 0 else None, alpha=0.9)
     ax_tp.set_ylabel("Throughput (Gbps)", fontsize=FS)
     ax_tp.set_ylim(0, ARGS.ymax)
-    # 20G / 40G 参考线（带标注，不进图例；标注放左侧避开右上图例）
-    for yval, txt in ((20, "20G"), (40, "40G")):
-        if yval < ARGS.ymax:
+    for yval in (20, 40):
+        if yval <= ARGS.ymax:
             ax_tp.axhline(y=yval, color="gray", ls="--", lw=1.2, alpha=0.8)
-            ax_tp.text(0.5, yval + 0.8, txt, color="gray", fontsize=FS,
-                       ha="left", va="bottom")
     ax_tp.set_xlim(0, t_max)
     ax_tp.legend(loc="upper right", fontsize=FS, framealpha=0.9)
     ax_tp.grid(True, alpha=0.3, linestyle="--")
