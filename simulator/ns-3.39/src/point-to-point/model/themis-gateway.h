@@ -9,6 +9,7 @@
 #include "ns3/packet.h"
 #include "ns3/tag.h"
 
+#include <deque>
 #include <map>
 #include <set>
 #include <tuple>
@@ -84,6 +85,8 @@ class ThemisGateway : public Object {
         // Tracks only packets actually buffered here. An upstream loss must
         // still reach the receiver's existing GBN/NACK recovery mechanism.
         std::multiset<uint32_t> pending;
+        uint64_t waiting = 0;
+        bool Empty() const { return pending.empty() && waiting == 0; }
         bool finished = false;
     };
     SwitchNode* m_node = nullptr;
@@ -98,14 +101,17 @@ class ThemisGateway : public Object {
     uint64_t m_peakBytes = 0, m_pnpCount = 0, m_trpCount = 0;
     uint64_t m_enterCount = 0, m_exitCount = 0, m_passCount = 0;
     uint64_t m_dropCount = 0, m_recoveryCount = 0;
-    // Loop FIFO hysteresis admission: stop recirculating new arrivals once the
-    // FIFO passes the high watermark (forward them directly instead), and
-    // resume recirculation only after it drains below the low watermark. The
-    // band in between keeps the previous decision to avoid flip-flopping.
+    // New arrivals wait outside the loop until all data from the old batch
+    // has exited, including packets in flight on the internal link.
+    struct WaitingPacket {
+        Ptr<Packet> packet;
+        uint32_t ingress;
+    };
+    std::deque<WaitingPacket> m_waiting;
+    uint64_t m_waitingBytes = 0;
     uint64_t m_loopHighWatermark = 10000ull * 1024;
-    uint64_t m_loopLowWatermark = 9000ull * 1024; // Final: 9000KB resume / 10000KB stop
-    bool m_loopBypass = false;
-    uint64_t m_bypassCount = 0;
+    bool m_draining = false;
+    uint64_t m_drainCount = 0;
 
     bool IsSource(const ThemisFlowKey& key) const;
     uint64_t GetLoopBytes() const { return m_dataBytes + m_dummyBytes; }
@@ -115,7 +121,8 @@ class ThemisGateway : public Object {
     void StartDummy();
     void SendLoop(Ptr<Packet> p, CustomHeader& ch);
     bool HandleLoop(Ptr<Packet> p, CustomHeader& ch, ThemisLoopTag tag);
-    void UpdateLoopBypass();
+    void EnterLoop(Ptr<Packet> p, CustomHeader& ch, uint32_t ingress, State& state);
+    void RefillLoop();
     void ReceiveCnp(const ThemisFlowKey& key);
     void Recover(ThemisFlowKey key);
     void SendCnp(const CustomHeader& ch);
