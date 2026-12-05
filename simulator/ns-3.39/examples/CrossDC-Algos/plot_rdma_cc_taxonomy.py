@@ -22,7 +22,7 @@ TREE_GAP = 18.0  # Compact horizontal text gap (pt) between Left Tree and Right 
 
 # Scratchpad canvas (1 data unit = 1 pt); exact bounds are cropped via get_ink_bbox_inches
 WIDTH = 660.0
-HEIGHT = 148.0
+HEIGHT = 180.0
 
 
 def get_ink_bbox_inches(fig, pad_pt=0.6):
@@ -152,7 +152,8 @@ def main():
     # Symmetric cantilever arm lengths (left arm == right arm at every fork)
     arm_intra = 54.0   # Tree 1 Level-0 half-span
     arm_cross = 96.0   # Tree 2 Level-0 half-span
-    arm_eht = 96.0     # Tree 2 Level-1 half-span (matches arm_cross for grid alignment)
+    arm_eht = 72.0     # End-host transparent to Port-level and Flow-level
+    arm_flow = 52.0    # Flow-level to its two mechanisms
 
     # ---- Tree 1 (Left, independent root): Intra-DC RDMA mechanisms (Naive) ----
     x_ehc = 54.0
@@ -190,9 +191,10 @@ def main():
     root_cross = x_ehm + arm_cross       # Exact midpoint of x_ehm and x_eht
     x_eht = root_cross + arm_cross
 
-    x_fc = x_eht - arm_eht               # Aligns vertically with root_cross
-    x_tr = x_eht
-    x_css = x_eht + arm_eht
+    x_port = x_eht - arm_eht
+    x_flow = x_eht + arm_eht
+    x_tr = x_flow - arm_flow
+    x_css = x_flow + arm_flow
 
     label(root_cross, 10.5, "Cross-DC RDMA transmission control", 11.4, bold=True)
     branch(
@@ -212,25 +214,32 @@ def main():
     label(x_eht, 53.0, "Zero host modification", 9.2, color=SECONDARY, italic=True)
 
     branch(
-        x_eht, [x_fc, x_tr, x_css],
+        x_eht, [x_port, x_flow],
         top=60.5, junction=68.5, bottom=76.5,
+        highlight=x_flow,
+    )
+
+    leaf(
+        x_port, 79.5,
+        "Port-level",
+        "Bifrost / Swing / LSCC",
+        "DCI egress port\nrate and queue",
+    )
+    label(x_flow, 79.5, "Flow-level", 9.8, bold=True, va="top")
+    branch(
+        x_flow, [x_tr, x_css],
+        top=92.0, junction=100.0, bottom=108.0,
         highlight=x_css,
     )
 
     leaf(
-        x_fc, 79.5,
-        "Flow control",
-        "Bifrost / Swing",
-        "Fine-grained pause\nor PFC relay",
-    )
-    leaf(
-        x_tr, 79.5,
+        x_tr, 111.0,
         "Traffic regulation",
-        "LSCC / BiCC\nATC / Themis",
+        "BiCC / ATC / Themis",
         "Rate limiting or\nqueue control",
     )
     leaf(
-        x_css, 79.5,
+        x_css, 111.0,
         "Control signal shaping",
         "BRIDGE",
         "Table-driven\nCNP synthesis",
