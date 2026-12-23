@@ -11,6 +11,7 @@
 
 #include "frp-rate-calculator.h"
 #include "ns3/log.h"
+#include <algorithm>
 
 namespace ns3 {
 
@@ -20,15 +21,15 @@ FrpRateCalculator::FrpRateCalculator() {
     // FRP算法参数
     m_alpha = 0.125;
     m_beta = 0;
-    m_scaleFactor = 20.0;           // scaleFactor = 12 (端侧 rdma-hw.cc 策略2 同步使用 12.0)
+    m_scaleFactor = 20.0;           // scaleFactor  (端侧 rdma-hw.cc 策略2 同步使用)
     m_tPeriodS = 40e-6;         // 40微秒 = 0.00004秒
     
 
     // 队列阈值和参考值 (单位: Byte)
-    m_qThBytes = 307200.0;       // 300KB = 307200 Byte
-    m_qRef40GBytes = 307200.0;   // 40Gbps 用 300KB
-    m_qRef100GBytes = 307200.0;
-    m_qRef200GBytes = 1048576.0; // 1MB = 1048576 Byte (200Gbps)
+    m_qThBytes = 200000.0;       // 200KB 
+    m_qRef40GBytes = 200000.0;   // 40Gbps 用 200KB
+    m_qRef100GBytes = 400000.0;
+    m_qRef200GBytes = 600000.0; 
     
     NS_LOG_INFO("FRP Rate Calculator initialized: alpha=" << m_alpha 
                 << ", beta=" << m_beta 
@@ -44,7 +45,7 @@ double FrpRateCalculator::CalculateFairRate(uint32_t portId, uint64_t linkBps, u
 
     // 边界限制 (使用全局量纲 bps)
     double maxRateBps = linkBps * 0.95;
-    double minRateBps = 100.0 * 1000000.0;  // 100Mbps
+    double minRateBps = 1000.0 * 1000000.0;  // 1Gbps
 
     // 初始化
     if (!state.isInitialized) {
@@ -90,9 +91,28 @@ double FrpRateCalculator::CalculateFairRate(uint32_t portId, uint64_t linkBps, u
     }
 
     // ========== FRP 模式 (ccMode=13) ==========
+
+    //为解决多跨域流的问题，对FRP算法进行调整,重新设置上下界
+    // N_CLAMP = 队列超出qOld的增量 ÷ 每周期链路可发字节数(统一bit)，上取整到整数周期
+    double N_CLAMP = std::ceil((static_cast<double>(currentQBytes) - state.qOldBytes) * 8.0 / (m_tPeriodS * linkBps));
     
+    if (N_CLAMP >= 1)
+    {
+        if (N_CLAMP > 10.0) N_CLAMP = 10.0; // 上限
+        minRateBps = 0.95 * linkBps / (N_CLAMP * 2.0);
+        maxRateBps = 0.95 * linkBps / N_CLAMP;
+    }
+    
+    if(static_cast<double>(currentQBytes) > state.qOldBytes)
+    {
+        // 锁止与 N_CLAMP 收紧取更严的一个：既防 F 反弹，又保留公平份额压制
+        maxRateBps = std::min(state.currentFairRateBps, maxRateBps);
+    }
+    
+
     // ==================== ⚡ 临时量纲转换区域 ⚡ ====================
     // 转换为局部单位进行计算
+
     
     // 1. 队列长度转换为 600B Cell 单位
     double qCurCell = static_cast<double>(currentQBytes) / 600.0;
@@ -106,30 +126,27 @@ double FrpRateCalculator::CalculateFairRate(uint32_t portId, uint64_t linkBps, u
 
     // 3. 计算 lanbackoff (ROCC模式下不使用lanbackoff)
     double lanbackoff = 0.0;
+    double m_v = 0.0;
     if (ccMode == 13) {
         m_beta = 0.0;
-        // FRP模式: 当队列超过q_th时计算lanbackoff
-        if ((qCurCell - qRefCell) > qThCell) {
-             lanbackoff = m_scaleFactor * (qCurCell - qRefCell) * m_tPeriodS - qOldCell;
-        }
-        // 上游判断为"跨域流独占"时，抑制本地退避项
-        if (consecutiveCrossDcTrigger >= 10) {
-            lanbackoff = 0.0;
-        }
+         lanbackoff = std::min(m_scaleFactor * (qOldCell - qRefCell) * m_tPeriodS, linkBps * m_tPeriodS / 8.0);
+         m_v = lanbackoff - state.overGrabCell;
     }
 
-    // ROCC模式 (ccMode=14): lanbackoff保持为0
+    // ROCC模式 (ccMode=14): m_v保持为0
     if (ccMode == 14) {
-        lanbackoff = 0.0;
+        m_v = 0.0;
         m_beta = 1.0;
         
     } 
     // 4. 计算新的公平速率 (在10Mbps局部量纲下)
-    // 公式: F_new = F_old - α*(q_cur - q_ref + lanbackoff) - β*(q_cur - q_old)
-     double alpha_term = m_alpha * (qCurCell - qOldCell);
+
+
+    // 公式: F_new = F_old - α*(q_cur - q_ref + m_v) - β*(q_cur - q_old)
+    double alpha_term = m_alpha * (qCurCell - qRefCell + m_v);
     double beta_term = m_beta * (qCurCell - qOldCell);
     double fNew_10Mbps = fOld_10Mbps - alpha_term - beta_term;
-
+    state.overGrabCell = qCurCell + m_v - qRefCell;
 
     // ==================== 还原为标准全局量纲 ====================
     double fNewBps = fNew_10Mbps * 10000000.0;

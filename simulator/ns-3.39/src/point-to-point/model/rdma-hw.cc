@@ -1652,7 +1652,7 @@ void RdmaHw::HandleFrpFeedback(Ptr<RdmaQueuePair> qp, uint16_t fairRate, int16_t
 	double qDevBytes  = static_cast<double>(qDev) * 600.0;  // 600B Cell -> Byte (qDev is int16_t, can be negative)
 	double linkRateBps = static_cast<double>(linkRate) * 10000000.0;      // 10Mbps -> bps
 	double maxRateBps  = linkRateBps * 0.95;
-	double minRateBps  = 100* 1000000.0;  // 100 Mbps
+	double minRateBps  = 100* 1000000.0;  
 	double T = 40e-6;         // 40微秒 = 0.00004秒
 
 	// 跟踪所有接收到的FRP的最小linkRate (静态变量，跨调用保持)
@@ -1687,32 +1687,24 @@ void RdmaHw::HandleFrpFeedback(Ptr<RdmaQueuePair> qp, uint16_t fairRate, int16_t
 	double rBps;
 	double currentRateBps = qp->m_rate.GetBitRate();
 
+	
+
 	if (type==1 || !isBackoffInternalFlow) {
 		// 非退避流：r = F（公平速率）
 		rBps = fairRateBps;
 	} else {
-		// 退避的内部流
-		double qThBytes = 300.0 * 1024.0;  
-		double deltaR = 1000.0 * 1000000.0;  // 1Gbps
+		// 退避的内部流：统一使用 gamma 退避方案（不再按队列长度分段）
 		double N = (fairRate > 0) ? (static_cast<double>(linkRate) / static_cast<double>(fairRate)) : 100.0;
 			if (N < 1.0) N = 1.0;
 			if (N > 10.0) N = 10.0;
-		if (qDevBytes < qThBytes) {
-			// 策略1: 平滑调整
-			rBps = fairRateBps - qDevBytes / ( N * T ) * 8.0;
-			
-		} else {
-			// 策略2: 基于公平速率的退避 r = max(F_min, F - gamma*qDev)
-			
+			// gamma 隐含量纲 [10Mbps/cell]：每积压 1 cell (600B) 退让 200Mbps，按 N 条流分摊
 			double scaleFactor = 20.0;
 			double gamma = scaleFactor / N;
-			// gamma*qDev 在 600B Cell 单位下计算，再转为 bps
-			// r = F - gamma * qDev (qDev是cell数，gamma是无量纲，结果在10Mbps单位)
+			// r = F - gamma * qDev (qDev是cell数，结果在10Mbps单位；负qDev自然抬速，由后续maxRate限幅)
 			double fairRate10Mbps = static_cast<double>(fairRate);
 			double r_10Mbps = fairRate10Mbps - gamma * static_cast<double>(qDev);
 			rBps = r_10Mbps * 10000000.0;
 			if (rBps < minRateBps) rBps = minRateBps;
-		}
 	}
 
 	// 4. 速率边界裁剪
@@ -1763,13 +1755,13 @@ void RdmaHw::HandleFrpFeedback(Ptr<RdmaQueuePair> qp, uint16_t fairRate, int16_t
 			timeoutRateBps = currentRateBps * 2.0;
 		} else {
 			// FRP：区分广域流和内部流
+			double deltaR = 200.0 * 1000000.0;  // 200 Mbps
 			if (!isBackoffInternalFlow) {
 				// 广域流（跨DC）：r = 当前速率 + deltaR
-				double deltaR = 200.0 * 1000000.0;  // 200 Mbps
 				timeoutRateBps = currentRateBps + deltaR;
 			} else {
-				// 内部流（同DC）：r = 当前速率 * 2
-				timeoutRateBps = currentRateBps * 2.0;
+				// 内部流（同DC）
+				timeoutRateBps = currentRateBps + 5 * deltaR;
 			}
 		}
 		// 速率边界裁剪

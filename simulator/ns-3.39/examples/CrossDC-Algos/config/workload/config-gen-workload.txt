@@ -1,0 +1,32 @@
+# ================================================================================
+# gen-workload 固定流量文件生成工具配置
+# 在 ns-3.39 工作目录下运行: ./gen-workload <本文件路径>
+# 输出文件格式与查询流文件一致, 供 QUERY_FLOW_FILE 直接加载
+# ================================================================================
+
+# 输入拓扑文件（相对 ns-3.39 工作目录; 只取前两个 DC, 第一个为发送方, 第二个为接收方）
+TOPOLOGY_FILE examples/CrossDC-Algos/config/topology/topology-2DC-32.txt
+
+# 流大小分布文件（相对 ns-3.39 工作目录）
+CDF_FILE_NAME examples/CrossDC-Algos/config/workload/WebSearch.txt
+
+# 发送方主机总数（按跨域/内部占比自动拆分为远端发送主机与本地发送主机）
+SENDER_NUM 4
+
+# 接收方选中主机数（在接收数据中心内等间隔选取）
+RECEIVER_NUM 2
+
+# 跨域流占接收主机网卡带宽的比例
+CROSS_PCT 0.3
+
+# 内部流占接收主机网卡带宽的比例
+INTRA_PCT 0.3
+
+# 流量持续时间（毫秒）
+LAST_TIME_MS 100
+
+# 随机种子（固定以保证生成的流量文件可复现）
+SEED 7
+
+# 输出流量文件路径（相对 ns-3.39 工作目录）
+OUTPUT_FILE examples/CrossDC-Algos/config/query-flow/query-flow-gen.txt

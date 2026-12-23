@@ -1,0 +1,76 @@
+# ================================================================================
+# CrossDC-Algos 配置文件
+# 用于 eval_1c2i 场景的临时 workload 配置
+# ================================================================================
+
+# ===== 基础配置 =====
+ENABLE_QCN 1
+PACKET_PAYLOAD_SIZE 1000
+SIMULATOR_STOP_TIME 2.0
+ERROR_RATE_PER_LINK 0.0000
+ENABLE_TRACE 1
+NIC_DELAY 15000
+
+# ===== 拓扑和流量文件 =====
+TOPOLOGY_FILE examples/CrossDC-Algos/config/topology/topology-multiDC.txt
+QUERY_FLOW_FILE examples/CrossDC-Algos/config/query-flow/eval_1c2i.txt
+TRACE_FILE mix/trace.txt
+TRACE_OUTPUT_FILE mix/mix.tr
+
+# ===== 输出文件模板 =====
+FCT_OUTPUT_TEMPLATE examples/CrossDC-Algos/results/fct/fct_eval1c2i_{suffix}.txt
+PFC_OUTPUT_TEMPLATE examples/CrossDC-Algos/results/pfc/pfc_eval1c2i_{suffix}.txt
+QUERY_FCT_OUTPUT_TEMPLATE examples/CrossDC-Algos/results/fct/query-flow-eval1c2i-{suffix}.txt
+
+# ===== Workload 参数 =====
+CDF_FILE_NAME examples/CrossDC-Algos/config/workload/Alistorage.txt
+LOAD 0.3
+LOAD_DC1 0.3
+START_TIME 0
+FLOW_LAUNCH_END_TIME 0.1
+QUERY_REQUEST_RATE 0
+REQUEST_SIZE 0
+INCAST 0
+QUERY_AUTO_STOP 1
+
+# ===== 混合流量模式 =====
+# 背景流已改为根据 CDF 自动生成，不再从文件加载
+
+# ===== 瓶颈队列监控 =====
+BOTTLENECK_MON_INTERVAL 40000
+
+# ================================================================================
+# [DCQCN] ccMode=1 - DCQCN 拥塞控制算法
+# ================================================================================
+CC_MODE 1
+ALPHA_RESUME_INTERVAL 1
+RATE_DECREASE_INTERVAL 4
+CLAMP_TARGET_RATE 0
+RP_TIMER 600
+EWMA_GAIN 0.00390625
+FAST_RECOVERY_TIMES 5
+DCQCN_BYTE_RECOVERY_ENABLED 0
+DCQCN_BYTE_RECOVERY_THRESHOLD 153600
+RATE_AI 50Mb/s
+RATE_HAI 100Mb/s
+MIN_RATE 100Mb/s
+
+# ================================================================================
+# [HPCC] ccMode=3 - HPCC 拥塞控制算法
+# ================================================================================
+CC_MODE 3
+
+# ================================================================================
+# [ATC] ccMode=15 - ATC 拥塞控制算法
+# ================================================================================
+CC_MODE 15
+
+# ================================================================================
+# [DCI-Ext] ccMode=16 - DCI-Ext 拥塞控制算法
+# ================================================================================
+CC_MODE 16
+
+# ================================================================================
+# [THEMIS] ccMode=19 - THEMIS 拥塞控制算法
+# ================================================================================
+CC_MODE 19

@@ -738,6 +738,11 @@ void SwitchNode::PeriodicFeedbackLoop(Time interval) {
             
         // 1. 调用配置函数获取组装好的"纯净控制包"
         Ptr<Packet> controlPayload = ConfigureFeedbackPayload(m_ccMode, idx);
+        // F 反馈窗口判断：payload 为空表示 F 超出 (0.1, 0.9)*linkRate 窗口，
+        // 本周期抑制该端口全部反馈，发送方保持当前速率（仅靠超时增速）
+        if (controlPayload->GetSize() == 0) {
+            continue;
+        }
             
         // 2. 遍历该网卡上的所有活跃流，批量把控制包投递回去
         for (auto const& fe : flowSet) {
@@ -813,13 +818,13 @@ Ptr<Packet> SwitchNode::ConfigureFeedbackPayload(uint32_t ccMode,
         // 2. 本轮采样转换成 cell 单位，与 frp-rate-calculator.cc 保持一致
         double qRefBytesLocal;
         if (link_bps >= 200ULL * 1000000000ULL) {
-            qRefBytesLocal = 1048576.0;  // 1MB (200Gbps)
+            qRefBytesLocal = 600000.0;  // 1MB (200Gbps)
         } else if (link_bps >= 100ULL * 1000000000ULL) {
-            qRefBytesLocal = 307200.0;   // 300KB (100Gbps)
+            qRefBytesLocal = 400000.0;   // 300KB (100Gbps)
         } else {
-            qRefBytesLocal = 307200.0;   // 300KB (40Gbps)
+            qRefBytesLocal = 200000.0;   // 300KB (40Gbps)
         }
-        const double qThBytesLocal  = 307200.0;   // 300KB 与 frp-rate-calculator.cc 一致
+        const double qThBytesLocal  = 200000.0;   
         const double qCurCellLocal  = static_cast<double>(currentQDepth) / 600.0;
         const double qRefCellLocal  = qRefBytesLocal / 600.0;
         const double qThCellLocal   = qThBytesLocal / 600.0;
@@ -874,6 +879,18 @@ Ptr<Packet> SwitchNode::ConfigureFeedbackPayload(uint32_t ccMode,
         printf("[FRP_DATA_SW] %.9f %u %u %.2f %.2f %.2f %d\n",
                 Simulator::Now().GetSeconds(), m_id, ifIndex,
                 fairRateMbps, qCurKB, (qDevField * 600.0 / 1024.0), ccMode);
+
+        // 2.5 F 反馈窗口判断：只有 0.1*linkRate < F < 0.9*linkRate 才传输反馈。
+        // F 过高(链路近乎空闲)或过低(已压到谷底)时抑制反馈，
+        // 让发送方保持当前速率，避免极端值参与极限环震荡
+        double fLowerBps = 0.1 * link_bps;
+        double fUpperBps = 0.9 * link_bps;
+        if (calculatedRateBps >= fUpperBps ) {
+            printf("[FRP_SUPPRESS] %.9f Switch %u port=%u F=%.3fGbps outside window [%.3f, %.3f]Gbps, feedback suppressed\n",
+                   Simulator::Now().GetSeconds(), m_id, ifIndex,
+                   calculatedRateBps / 1e9, fLowerBps / 1e9, fUpperBps / 1e9);
+            return Create<Packet>();
+        }
 
         // 3. 装载并打包
         Icmpv4FrpFeedback frpHeader;

@@ -24,9 +24,10 @@ namespace ns3 {
 struct FrpPortState {
     double currentFairRateBps;  // 当前公平速率 (单位: bps)
     double qOldBytes;           // 上一周期队列深度 (单位: Byte)
+    double overGrabCell;        // 上一周期超额抢占比 (单位: cell)，跨周期保持
     bool isInitialized;         // 是否已初始化
 
-    FrpPortState() : currentFairRateBps(0.0), qOldBytes(0.0), isInitialized(false) {}
+    FrpPortState() : currentFairRateBps(0.0), qOldBytes(0.0), overGrabCell(0.0), isInitialized(false) {}
 };
 
 /**
